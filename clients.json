@@ -2,29 +2,42 @@
     {
     "clientIP" : "192.168.0.100",
     "clientName" : "Curtain 1",
-    "commandList" : [
+    "dictionaryList" : [
             {
-                "Key" : "draw",
-                "command" : "0"
+            "keys" : ["draw", "open"],
+            "command" : "0x0A"
             },
             {
-                "Key" : "open",
-                "command" : "0"
+            "keys" : ["close"],
+            "command" : "0x0B"
             }
         ]
     },
-
     {
     "clientIP" : "192.168.0.101",
-    "clientName" : "Curtain 2",     
-    "commandList" : [
+    "clientName" : "Curtain 2",
+    "dictionaryList" : [
             {
-                "Key" : "draw",
-                "command" : "0"
+            "keys" : ["draw", "open"],
+            "command" : "0x0A"
             },
             {
-                "Key" : "open",
-                "command" : "0"
+            "keys" : ["close"],
+            "command" : "0x0B"
+            }
+        ]
+    },
+     {
+    "clientIP" : "192.168.0.102",
+    "clientName" : "Light 1",
+    "dictionaryList" : [
+            {
+            "keys" : ["on", "lamp"],
+            "command" : "0x0A"
+            },
+            {
+            "keys" : ["off", "lamp"],
+            "command" : "0x0B"
             }
         ]
     }

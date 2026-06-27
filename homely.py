@@ -9,12 +9,13 @@ import socket
 from dataclasses import dataclass
 
 clientsList = []  # List to hold client information
+activeClients = []  # List to hold active client connections
 
 @dataclass
 class Client:
     ip: str
     name: str
-    instructions: list
+    instrDictionary: list
 
 # Arguments
 # 1. Local IP address (Will attempt to get automatically)
@@ -36,6 +37,29 @@ def getLocalIp():
         s.close()
     return ip
 
+async def clientHandler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+     # Extract IP and Port from the connected socket
+    ip, port = writer.get_extra_info('peername')
+    client_id = f"{ip}:{port}"
+    print(f"📡 Connection established with {client_id}")
+   
+   # Check if the client is part of the list of valid clients
+    clientRecognized = False
+    for client in clientsList:
+        if client.ip == ip:
+            print(f"✅ Recognized client: {client.name} ({client.ip})")
+            activeClients.append(writer)
+            clientRecognized = True
+            break
+    
+    # If not, close the connection
+    if clientRecognized == False:
+        print(f"❌ Unrecognized client attempted to connect: {client_id}")
+        writer.write(b"Unrecognized client. Connection will be closed.\n")
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+        return
 
 
 # 1. Initialize the parser
@@ -68,12 +92,22 @@ for client in clientsJson:
     clientsList.append(Client(
         ip=client["clientIP"],
         name=client["clientName"],
-        instructions=client["commandList"]  # List of dictionaries of keys and commands
+        instrDictionary=client["dictionaryList"]  # List of dictionaries of keys and commands
     ))
     print(f"Added client: {client['clientName']} with IP: {client['clientIP']}")
-    print(f"Instructions: {client['commandList']}")
+    print(f"Instructions: {client['dictionaryList']}")
 
 # Setup TCP server
+async def main():
+    server = await asyncio.start_server(clientHandler, ip_address, port)
+    print(f"🚀 TCP Network Router listening on {ip_address}:{port}")
+    async with server:
+        await server.serve_forever()
 
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("\n🛑 Server shut down.")
 
 
