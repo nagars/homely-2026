@@ -5,6 +5,7 @@ import argparse
 import os
 import asyncio
 import json
+import socket
 from dataclasses import dataclass
 
 clientsList = []  # List to hold client information
@@ -22,13 +23,19 @@ class Client:
 
 def getLocalIp():
     # Get the local IP address of the machine
-    hostname = os.popen("hostname -I").read().strip()
-    if hostname:
-        print(f"Local IP Address: {hostname}")
-        return hostname
-    else:
-        print("Could not determine local IP address. Binding to 0.0.0.0")
-        return "0.0.0.0"
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        # Does not actually establish a connection; works offline
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        print(f"Local IP address determined: {ip}")
+    except Exception:
+        print("Could not determine local IP address. Defaulting to 0.0.0.0")
+        ip = "0.0.0.0"
+    finally:
+        s.close()
+    return ip
+
 
 
 # 1. Initialize the parser
