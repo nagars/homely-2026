@@ -1,0 +1,31 @@
+[
+    {
+    "clientIP" : "192.168.0.100",
+    "clientName" : "Curtain 1",
+    "commandList" : [
+            {
+                "Key" : "draw",
+                "command" : "0"
+            },
+            {
+                "Key" : "open",
+                "command" : "0"
+            }
+        ]
+    },
+
+    {
+    "clientIP" : "192.168.0.101",
+    "clientName" : "Curtain 2",     
+    "commandList" : [
+            {
+                "Key" : "draw",
+                "command" : "0"
+            },
+            {
+                "Key" : "open",
+                "command" : "0"
+            }
+        ]
+    }
+]

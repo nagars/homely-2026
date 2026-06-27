@@ -1,0 +1,72 @@
+# homely.py
+# Smart home assistant designed to be run on an old android phone via termux
+
+import argparse
+import os
+import asyncio
+import json
+from dataclasses import dataclass
+
+clientsList = []  # List to hold client information
+
+@dataclass
+class Client:
+    ip: str
+    name: str
+    instructions: list
+
+# Arguments
+# 1. Local IP address (Will attempt to get automatically)
+# 2. Port (Have a default value)
+# 3. json file with client list and instructions
+
+def getLocalIp():
+    # Get the local IP address of the machine
+    hostname = os.popen("hostname -I").read().strip()
+    if hostname:
+        print(f"Local IP Address: {hostname}")
+        return hostname
+    else:
+        print("Could not determine local IP address. Binding to 0.0.0.0")
+        return "0.0.0.0"
+
+
+# 1. Initialize the parser
+parser = argparse.ArgumentParser()
+
+# 2. Add arguments
+parser.add_argument("-i", "-I", "--IP_Address", type=str, help="The IP address of your machine")
+parser.add_argument("-p", "-P", "--port", type=int, help="Port number for the TCP server", default=8080)
+parser.add_argument("Client_Json", type=str, help="Path to the JSON file containing client list and instructions")
+
+# 3. Parse the arguments
+args = parser.parse_args()
+
+ip_address = args.IP_Address
+port = args.port
+json_file = args.Client_Json
+
+# Check args
+if ip_address is None:
+    ip_address = getLocalIp()
+
+# Open the JSON file and load the clients list
+if os.path.exists(json_file):
+    with open(json_file, 'r') as f:
+        clientsJson = json.load(f)
+        print(f"Loaded clients from {json_file}: {clientsList}")
+
+# Fill the clients list with Client objects
+for client in clientsJson:
+    clientsList.append(Client(
+        ip=client["clientIP"],
+        name=client["clientName"],
+        instructions=client["commandList"]  # List of dictionaries of keys and commands
+    ))
+    print(f"Added client: {client['clientName']} with IP: {client['clientIP']}")
+    print(f"Instructions: {client['commandList']}")
+
+# Setup TCP server
+
+
+
