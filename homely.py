@@ -69,39 +69,80 @@ for client in clientsJson:
     print(f"Added client: {client['clientName']} with IP: {client['clientIP']}")
     print(f"Commands for {client['clientName']}: {commands}")
 
+def wakeUpWord():
+    # Define the wake-up word
+    wake_up_word = "homely"
+
+    # Record audio for a short duration (e.g., 3 seconds)
+    recordingTime = 1  # seconds
+    print(f"Recording audio for {recordingTime} seconds...")
+    subprocess.run(["termux-microphone-record", "-f", "wakeUpWord.mp3", "-l", str(recordingTime)])
+    time.sleep(recordingTime)  # Wait for x second to ensure the recording is complete
+
+    # Call whisper to transcribe the audio
+    print("Transcribing audio using Whisper...")
+    subprocess.run(["whisper", "wakeUpWord.mp3", "--model", "tiny", "--no-paragraphs"])
+    time.sleep(5)
+
+    # Parse the transcribed text
+    with open("wakeUpWord_TRANSCRIPT.txt", "r", encoding="utf-8") as f:
+        recording = f.read().strip()
+        print(f"Transcribed text: {recording}")
+
+    if recording.lower() == wake_up_word:
+        print("Wake-up word detected!")
+        return True
+    
+    return False
+
+def voiceCommand():
+    # Record audio for a short duration (e.g., 5 seconds)
+    recordingTime = 5  # seconds
+    print(f"Recording audio for {recordingTime} seconds...")
+    subprocess.run(["termux-microphone-record", "-f", "audioRecording.mp3", "-l", str(recordingTime)])
+    time.sleep(recordingTime)  # Wait for x second to ensure the recording is complete
+
+    # Call whisper to transcribe the audio
+    print("Transcribing audio using Whisper...")
+    subprocess.run(["whisper", "audioRecording.mp3", "--model", "tiny", "--no-paragraphs"])
+    time.sleep(5)
+
+    # Parse the transcribed text
+    with open("audioRecording_TRANSCRIPT.txt", "r", encoding="utf-8") as f:
+        recording = f.read().strip()
+        print(f"Transcribed text: {recording}")
+    
+    return recording
 
 def main():
     # Start the TCP server and network communication in a separate process
     process = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
 
     while True:
+        
         # Check if the process is running
         if process.poll() is not None:
            print("sendit.py has stopped. Restarting...")
            process = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
 
         # delete the audio file if it exists
+        if os.path.exists("wakeUpWord.mp3"):
+            os.remove("wakeUpWord.mp3")
+            print("Deleted existing wakeUpWord.mp3 file.")
+        
         if os.path.exists("audioRecording.mp3"):
             os.remove("audioRecording.mp3")
             print("Deleted existing audioRecording.mp3 file.")
+            
+        # Wake up word detection
+        if wakeUpWord() == False:
+            print("Wake-up word not detected. Continuing to listen...")
+            continue
 
-        # Record audio
-        recordingTime = 5  # seconds
-        print(f"Recording audio for {recordingTime} seconds...")
-        subprocess.run(["termux-microphone-record", "-f", "audioRecording.mp3", "-l", str(recordingTime)])
-        time.sleep(recordingTime)  # Wait for x second to ensure the recording is complete
-        # Call whisper
-        print("Transcribing audio using Whisper...")
-        subprocess.run(["whisper", "audioRecording.mp3", "--model", "tiny"])
-        time.sleep(5)
+        # If wakeup word found, parse audio file
+        recording = voiceCommand()
 
-        # Parse audio file
-        recording = ""
-        with open("audioRecording_TRANSCRIPT.txt", "r", encoding="utf-8") as f:
-           recording = f.read()
-           print(recording)
-
-        # Identify keys, parse through every client and send instruction to valid clients
+        # Identify keysparse through every client and send instruction to valid clients
         allExist = False
         validClientFound = False
         for client in clientsList:
@@ -111,6 +152,7 @@ def main():
                 keys = commandKeyPair.keys if hasattr(commandKeyPair, "keys") else commandKeyPair.get("keys", [])
                 command = commandKeyPair.command if hasattr(commandKeyPair, "command") else commandKeyPair.get("command", "")
                 print(f"  Checking command: {keys} -> {command}")
+
                 allExist = has_all_keywords(recording, keys)
                 if allExist:
                     validClientFound = True
