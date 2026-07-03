@@ -4,11 +4,15 @@
     "clientName" : "Curtain 1",
     "dictionaryList" : [
             {
-            "keys" : ["draw", "open"],
+            "keys" : ["draw", "curtain"],           
             "command" : "0x0A"
             },
             {
-            "keys" : ["close"],
+            "keys" : ["open", "curtain"],
+            "command" : "0x0A"
+            },
+            {
+            "keys" : ["close", "curtain"],
             "command" : "0x0B"
             }
         ]
@@ -18,11 +22,15 @@
     "clientName" : "Curtain 2",
     "dictionaryList" : [
             {
-            "keys" : ["draw", "open"],
+            "keys" : ["draw", "curtain"],
             "command" : "0x0A"
             },
             {
-            "keys" : ["close"],
+            "keys" : ["open", "curtain"],
+            "command" : "0x0A"
+            },
+            {
+            "keys" : ["close", "curtain"],
             "command" : "0x0B"
             }
         ]
