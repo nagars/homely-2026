@@ -3,20 +3,16 @@ from asyncio import sleep
 from dataclasses import dataclass
 from email.mime import text
 import os
-import queue
 import subprocess
 import sys
 import socket
-from concurrent.futures import ThreadPoolExecutor
-import threading
 import json
 import re
 import time
 
-messageQueue = queue.Queue()  # Queue to hold recordings transcriptions to be processed by the main loop
-
 clientsList = []  # List to hold all possible clients information
-executor = ThreadPoolExecutor(max_workers=2)
+
+IPC_PATH = '~/homely/homelyIpc.sock'  # Path for the IPC socket
 
 @dataclass
 class Commands:
@@ -84,7 +80,7 @@ def recordAudio(filename: str, duration: int):
 
 def transcribeAudio(filename: str, duration: int = 5) -> str:
     print(f"Transcribing audio from {filename}...")
-    subprocess.run(["whisper", filename, "--model", "tiny-q8_0", "--no-paragraphs"])
+    subprocess.run(["whisper", filename, "--model", "tiny", "--no-paragraphs"]) #tiny, tiny-q8_0, bas
     transcript_file = f"{filename.split('.')[0]}_TRANSCRIPT.txt"
     time.sleep(duration)  # Wait for the transcription to finish
     if not os.path.exists(transcript_file):
@@ -95,10 +91,10 @@ def transcribeAudio(filename: str, duration: int = 5) -> str:
 
 def wakeUpWord(audioName: str = "wakeUpWord.mp3") -> str:
     # Define the wake-up word
-    wake_up_word = "Stephen"
+    wake_up_word = "Lily"
 
     # Record audio for a short duration (e.g., 3 seconds)
-    recordingTime = 1  # seconds
+    recordingTime = 2  # seconds
     recordAudio(audioName, recordingTime)
 
     # Call whisper to transcribe the audio
@@ -132,6 +128,23 @@ def voiceCommand(audioName: str = "audioRecording.mp3") -> str:
     
     return recording
 
+def sendInstructionToClient(client_ip: str, command: str):
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(IPC_PATH)
+            message = f"{client_ip}:{command}"
+            client.sendall(message.encode('utf-8'))
+            print(f"[+] Sent to server: {message}")
+
+    except FileNotFoundError:
+        print(f"[!] Error: Server is not running or socket file missing at {IPC_PATH}")
+    
+    except ConnectionRefusedError:
+        print("[!] Error: Connection refused by the server.")
+
+    client.close()
+
+
 def main():
     # Start the TCP server and network communication in a separate process
     process = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
@@ -157,12 +170,17 @@ def main():
             os.remove("audioRecording.mp3")
             print("Deleted existing audioRecording.mp3 file.")
         
+        # Say yes! to notify user that wake-up word was detected
+        subprocess.run(["termux-tts-speak", "Yes!"])        
+
         # If wakeup word found, parse audio file
         recording = voiceCommand()
 
         # Identify keysparse through every client and send instruction to valid clients
-        allExist = False
-        validClientFound = False
+        allExist = False                # Tracks if all keys words exist in the recording for any client
+        validClientFound = False        # Checks if a client with the qpporpriate command keywords was found
+
+        # Parse through every client and check if the command keywords exist in the recording
         for client in clientsList:
             print(f"Checking client: {client.name} ({client.ip}) with commands: {client.commands}")
 
@@ -171,16 +189,17 @@ def main():
                 command = commandKeyPair.command if hasattr(commandKeyPair, "command") else commandKeyPair.get("command", "")
                 print(f"  Checking command: {keys} -> {command}")
 
-                allExist = has_all_keywords(recording, keys)
+                allExist = has_all_keywords(recording, keys)    # Check if all keywords exist in the recording for this command
+                # If all required keywords are found, send the command to the client
                 if allExist:
                     validClientFound = True
                     print(f"✅ Recognized client for this instruction: {client.name} ({client.ip})")
                     # Send to IP of client with command determined
+                    sendInstructionToClient(client.ip, command)
 
         if validClientFound == False:
             print(f"❌ No recognized client for this instruction.")
             # Optionally, you can send a message back to the server or take other actions here
-
 
 
 def shutDown():

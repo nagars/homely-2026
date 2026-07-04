@@ -2,6 +2,7 @@
 # Smart home assistant designed to be run on an old android phone via termux
 
 import argparse
+from csv import writer
 import os
 import asyncio
 import json
@@ -9,8 +10,11 @@ import socket
 from dataclasses import dataclass
 
 clientsList = []  # List to hold all possible clients information
-activeClients = []  # List to hold active client connections
-server = None  # Global variable to hold the server instance
+activeClients = {}  # Map of IP -> active client writer
+tcpServer = None  # Global variable to hold the server instance
+ipcServer = None  # Global variable to hold the IPC server instance
+
+IPC_PATH = '~/homely/homelyIpc.sock'  # Path for the IPC socket
 
 @dataclass
 class Client:
@@ -38,17 +42,17 @@ def getLocalIp():
     return ip
 
 async def clientHandler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-     # Extract IP and Port from the connected socket
+    # Extract IP and Port from the connected socket
     ip, port = writer.get_extra_info('peername')
     client_id = f"{ip}:{port}"
     print(f"📡 Connection established with {client_id}")
    
-   # Check if the client is part of the list of valid clients
+    # Check if the client is part of the list of valid clients
     clientRecognized = False
     for client in clientsList:
         if client.ip == ip:
             print(f"✅ Recognized client: {client.name} ({client.ip})")
-            activeClients.append(writer)
+            activeClients[ip] = writer
             clientRecognized = True
             break
     
@@ -60,6 +64,76 @@ async def clientHandler(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
         writer.close()
         await writer.wait_closed()
         return
+    else: # If recognized, enter a loop to handle incoming commands from the IPC handler
+        try:
+            while True:
+                # Code pauses here and waits indefinitely for data from IPC handler
+                cmd = await reader.readline()
+
+                # Send cmd to client
+                writer.write(cmd)
+                await writer.drain()
+
+        except asyncio.IncompleteReadError:
+            print(f"Client {client_id} disconnected unexpectedly.")
+        except Exception as e:
+            print(f"Error handling client {client_id}: {e}")
+        finally:
+            writer.close()
+            await writer.wait_closed()
+            if ip in activeClients and activeClients[ip] is writer:
+                activeClients.pop(ip, None)
+            print(f"Connection with {client_id} closed and cleaned up.")
+
+
+async def ipcHandler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    # Handle IPC connections
+    print("IPC connection established.")
+    
+    try:
+        while True:
+            # Code pauses here and waits indefinitely for data
+            data = await reader.readline() 
+            
+            if not data:
+                print("Client disconnected cleanly.")
+                break  # Only exits loop if client closes the connection
+                
+            message = data.decode().strip()
+            print(f"Received IPC message: {message}")
+            
+            # Decode message as IP:command
+            try:
+                ip, command = message.split(":", 1)
+            except ValueError:
+                print(f"[!] Error: Invalid message format received: {message}")
+                continue
+
+            # Send the command to the appropriate client handler
+            target_writer = activeClients.get(ip)
+            if target_writer is None:
+                print(f"[!] No active client connection found for IP {ip}")
+                continue
+
+            try:
+                target_writer.write(f"{command}\n".encode("utf-8"))
+                await target_writer.drain()
+                print(f"➡️ Forwarded IPC command to {ip}: {command}")
+            except ConnectionResetError:
+                print(f"[!] Client {ip} disconnected while receiving command.")
+                activeClients.pop(ip, None)
+            except Exception as e:
+                print(f"[!] Failed to forward to {ip}: {e}")
+                activeClients.pop(ip, None)
+
+    except asyncio.IncompleteReadError:
+        print("Client disconnected unexpectedly.")
+    except Exception as e:
+        print(f"Error handling IPC: {e}")
+    finally:
+        writer.close()
+        await writer.wait_closed()
+        print("IPC connection closed and cleaned up.")
 
 
 # 1. Initialize the parser
@@ -85,7 +159,7 @@ if ip_address is None:
 if os.path.exists(json_file):
     with open(json_file, 'r') as f:
         clientsJson = json.load(f)
-        print(f"Loaded clients from {json_file}: {clientsList}")
+        print(f"Loaded clients from {json_file}")
 
 # Fill the clients list with Client objects
 for client in clientsJson:
@@ -95,21 +169,30 @@ for client in clientsJson:
     ))
     print(f"Added client: {client['clientName']} with IP: {client['clientIP']}")
 
-
 # Shutdown the server
 async def shutServer():
-    global server
-    if server is not None:
-        server.close()
-        await server.wait_closed()
+    global tcpServer, ipcServer
+    if tcpServer is not None:
+        tcpServer.close()
+        await tcpServer.wait_closed()
+    if ipcServer is not None:
+        ipcServer.close()
+        await ipcServer.wait_closed()
 
 # Setup TCP server
 async def main():
-    server = await asyncio.start_server(clientHandler, ip_address, port)
+    global tcpServer, ipcServer
+    tcpServer = await asyncio.start_server(clientHandler, ip_address, port)
+    ipcServer = await asyncio.start_unix_server(ipcHandler, IPC_PATH, cleanup_socket=True)
+
     print(f"🚀 TCP Network Router listening on {ip_address}:{port}")
-    async with server:
-        await server.serve_forever()
-        
+    print(f"🚀 IPC Server listening on {IPC_PATH}")
+    async with tcpServer, ipcServer:
+        await asyncio.gather(
+            tcpServer.serve_forever(),
+            ipcServer.serve_forever(),
+        )
+    
 if __name__ == "__main__":
     try:
         asyncio.run(main())
