@@ -1,15 +1,22 @@
 import argparse
 from asyncio import sleep
 from dataclasses import dataclass
+from email.mime import text
 import os
+import queue
 import subprocess
 import sys
 import socket
+from concurrent.futures import ThreadPoolExecutor
+import threading
 import json
 import re
 import time
 
+messageQueue = queue.Queue()  # Queue to hold recordings transcriptions to be processed by the main loop
+
 clientsList = []  # List to hold all possible clients information
+executor = ThreadPoolExecutor(max_workers=2)
 
 @dataclass
 class Commands:
@@ -69,46 +76,57 @@ for client in clientsJson:
     print(f"Added client: {client['clientName']} with IP: {client['clientIP']}")
     print(f"Commands for {client['clientName']}: {commands}")
 
-def wakeUpWord():
+def recordAudio(filename: str, duration: int):
+    print(f"Recording audio for {duration} seconds...")
+    subprocess.run(["termux-microphone-record", "-f", filename, "-l", str(duration)])
+    time.sleep(duration)  # Wait for the recording to finish
+
+
+def transcribeAudio(filename: str, duration: int = 5) -> str:
+    print(f"Transcribing audio from {filename}...")
+    subprocess.run(["whisper", filename, "--model", "tiny-q8_0", "--no-paragraphs"])
+    transcript_file = f"{filename.split('.')[0]}_TRANSCRIPT.txt"
+    time.sleep(duration)  # Wait for the transcription to finish
+    if not os.path.exists(transcript_file):
+        print(f"Error: {transcript_file} not found. Please check the transcription process.")
+        return None
+    return transcript_file
+
+
+def wakeUpWord(audioName: str = "wakeUpWord.mp3") -> str:
     # Define the wake-up word
-    wake_up_word = "homely"
+    wake_up_word = "Stephen"
 
     # Record audio for a short duration (e.g., 3 seconds)
     recordingTime = 1  # seconds
-    print(f"Recording audio for {recordingTime} seconds...")
-    subprocess.run(["termux-microphone-record", "-f", "wakeUpWord.mp3", "-l", str(recordingTime)])
-    time.sleep(recordingTime)  # Wait for x second to ensure the recording is complete
+    recordAudio(audioName, recordingTime)
 
     # Call whisper to transcribe the audio
-    print("Transcribing audio using Whisper...")
-    subprocess.run(["whisper", "wakeUpWord.mp3", "--model", "tiny", "--no-paragraphs"])
-    time.sleep(5)
+    transcriptFile = transcribeAudio(audioName, 1.5)
+    if transcriptFile is None:
+        return False
 
     # Parse the transcribed text
-    with open("wakeUpWord_TRANSCRIPT.txt", "r", encoding="utf-8") as f:
+    with open(transcriptFile, "r", encoding="utf-8") as f:
         recording = f.read().strip()
         print(f"Transcribed text: {recording}")
 
-    if recording.lower() == wake_up_word:
-        print("Wake-up word detected!")
-        return True
+    if not re.search(fr"\b{wake_up_word}\b", recording):
+        return False
     
-    return False
+    print("Wake-up word detected!")
+    return True
 
-def voiceCommand():
+def voiceCommand(audioName: str = "audioRecording.mp3") -> str:
     # Record audio for a short duration (e.g., 5 seconds)
     recordingTime = 5  # seconds
-    print(f"Recording audio for {recordingTime} seconds...")
-    subprocess.run(["termux-microphone-record", "-f", "audioRecording.mp3", "-l", str(recordingTime)])
-    time.sleep(recordingTime)  # Wait for x second to ensure the recording is complete
+    recordAudio(audioName, recordingTime)
 
     # Call whisper to transcribe the audio
-    print("Transcribing audio using Whisper...")
-    subprocess.run(["whisper", "audioRecording.mp3", "--model", "tiny", "--no-paragraphs"])
-    time.sleep(5)
+    transcriptFile = transcribeAudio(audioName)
 
     # Parse the transcribed text
-    with open("audioRecording_TRANSCRIPT.txt", "r", encoding="utf-8") as f:
+    with open(transcriptFile, "r", encoding="utf-8") as f:
         recording = f.read().strip()
         print(f"Transcribed text: {recording}")
     
@@ -119,7 +137,7 @@ def main():
     process = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
 
     while True:
-        
+
         # Check if the process is running
         if process.poll() is not None:
            print("sendit.py has stopped. Restarting...")
@@ -130,15 +148,15 @@ def main():
             os.remove("wakeUpWord.mp3")
             print("Deleted existing wakeUpWord.mp3 file.")
         
-        if os.path.exists("audioRecording.mp3"):
-            os.remove("audioRecording.mp3")
-            print("Deleted existing audioRecording.mp3 file.")
-            
         # Wake up word detection
         if wakeUpWord() == False:
             print("Wake-up word not detected. Continuing to listen...")
             continue
 
+        if os.path.exists("audioRecording.mp3"):
+            os.remove("audioRecording.mp3")
+            print("Deleted existing audioRecording.mp3 file.")
+        
         # If wakeup word found, parse audio file
         recording = voiceCommand()
 
