@@ -14,7 +14,7 @@ activeClients = {}  # Map of IP -> active client writer
 tcpServer = None  # Global variable to hold the server instance
 ipcServer = None  # Global variable to hold the IPC server instance
 
-IPC_PATH = '~/homely/homelyIpc.sock'  # Path for the IPC socket
+IPC_PATH = '/data/data/com.termux/files/home/homely/homelyIpc.sock'  # Path for the IPC socket
 
 @dataclass
 class Client:
@@ -42,12 +42,14 @@ def getLocalIp():
     return ip
 
 async def clientHandler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    
     # Extract IP and Port from the connected socket
     ip, port = writer.get_extra_info('peername')
     client_id = f"{ip}:{port}"
     print(f"📡 Connection established with {client_id}")
    
     # Check if the client is part of the list of valid clients
+    # If yes, add writer instance with client ip to aciveClients dictionary
     clientRecognized = False
     for client in clientsList:
         if client.ip == ip:
@@ -64,27 +66,57 @@ async def clientHandler(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
         writer.close()
         await writer.wait_closed()
         return
-    else: # If recognized, enter a loop to handle incoming commands from the IPC handler
-        try:
-            while True:
-                # Code pauses here and waits indefinitely for data from IPC handler
-                cmd = await reader.readline()
+    
+    # Assume client is valid
+    try:
+        while True:
+            # Code pauses here and waits indefinitely for data from IPC handler
+            cmd = await reader.readline()
 
-                # Send cmd to client
-                writer.write(cmd)
-                await writer.drain()
+            # Send cmd to client
+            writer.write(cmd)
+            await writer.drain()
 
-        except asyncio.IncompleteReadError:
-            print(f"Client {client_id} disconnected unexpectedly.")
-        except Exception as e:
-            print(f"Error handling client {client_id}: {e}")
-        finally:
-            writer.close()
-            await writer.wait_closed()
-            if ip in activeClients and activeClients[ip] is writer:
-                activeClients.pop(ip, None)
-            print(f"Connection with {client_id} closed and cleaned up.")
+    except asyncio.IncompleteReadError:
+        print(f"Client {client_id} disconnected unexpectedly.")
+    except Exception as e:
+        print(f"Error handling client {client_id}: {e}")
+    finally:
+        writer.close()
+        await writer.wait_closed()
+        if ip in activeClients:
+            activeClients.pop(ip, None)
+        print(f"Connection with {client_id} closed and cleaned up.")
 
+async def funnelDataToClient(data):
+
+    message = data.decode().strip()
+    print(f"Received IPC message: {message}")
+    
+    # Decode message as "IP:command"
+    try:
+        ip, command = message.split(":", 1)
+    except ValueError:
+        print(f"[!] Error: Invalid message format received: {message}")
+        return
+
+    # Send the command to the appropriate client handler
+    targetWriter = activeClients.get(ip)
+    if targetWriter is None:
+        print(f"[!] No active client connection found for IP {ip}")
+        return
+
+    # Forward the command to the client
+    try:
+        targetWriter.write(f"{command}\n".encode("utf-8"))
+        await targetWriter.drain()
+        print(f"➡️ Forwarded IPC command to {ip}: {command}")
+    except ConnectionResetError:
+        print(f"[!] Client {ip} disconnected while receiving command.")
+        activeClients.pop(ip, None)
+    except Exception as e:
+        print(f"[!] Failed to forward to {ip}: {e}")
+        activeClients.pop(ip, None)
 
 async def ipcHandler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
     # Handle IPC connections
@@ -98,34 +130,9 @@ async def ipcHandler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter)
             if not data:
                 print("Client disconnected cleanly.")
                 break  # Only exits loop if client closes the connection
-                
-            message = data.decode().strip()
-            print(f"Received IPC message: {message}")
             
-            # Decode message as IP:command
-            try:
-                ip, command = message.split(":", 1)
-            except ValueError:
-                print(f"[!] Error: Invalid message format received: {message}")
-                continue
-
-            # Send the command to the appropriate client handler
-            target_writer = activeClients.get(ip)
-            if target_writer is None:
-                print(f"[!] No active client connection found for IP {ip}")
-                continue
-
-            try:
-                target_writer.write(f"{command}\n".encode("utf-8"))
-                await target_writer.drain()
-                print(f"➡️ Forwarded IPC command to {ip}: {command}")
-            except ConnectionResetError:
-                print(f"[!] Client {ip} disconnected while receiving command.")
-                activeClients.pop(ip, None)
-            except Exception as e:
-                print(f"[!] Failed to forward to {ip}: {e}")
-                activeClients.pop(ip, None)
-
+            await funnelDataToClient(data)
+            
     except asyncio.IncompleteReadError:
         print("Client disconnected unexpectedly.")
     except Exception as e:
