@@ -17,6 +17,10 @@ IPC_PATH = '/data/data/com.termux/files/home/homely/homelyIpc.sock'  # Path for 
 
 WorkerThreadLock = threading.Lock()  # Lock for synchronizing access to the microphone
 
+NUM_THREAD = 2
+wakeUpWord = ["lama", "Lama"]  # Wake-up word to trigger the voice command detection
+wakeUpWordDetected = threading.Event()
+
 @dataclass
 class Commands:
     keys: list  # List of keys associated with the command
@@ -38,16 +42,25 @@ class wakeUpWordDetectorThread(threading.Thread):
         self.stopEvent = threading.Event()
 
     def run(self):
-        print(f"Starting wake-up word detection thread: {self.name}")
        
         # Delete the audio file if it exists
         if os.path.exists(self.audioName):
             os.remove(self.audioName)
             print(f"Deleted existing {self.audioName} file.")
 
-        while not self.stopEvent.is_set():
-            # Record audio and check for wakeup word
-            self.wakeUpWordDetected = wakeUpWordDetector(self.audioName)
+        self.unpause()
+
+        while True:
+
+            self.stopEvent.wait()  # Wait until the thread is allowed to run    
+            # Wait for access to mic
+            with WorkerThreadLock:
+                # Record audio for 2 seconds
+                recordAudio(self.audioName, 2)
+
+            # Check for wakeup word
+            self.wakeUpWordDetected = wakeUpWordDetector(wakeUpWord, self.audioName)
+            
             if self.wakeUpWordDetected:
                 print(f"Wake-up word detected in thread: {self.name}")
                 self.wakeUpWordDetectedEvent.set()  # Signal that the wake-up word has been detected
@@ -55,11 +68,15 @@ class wakeUpWordDetectorThread(threading.Thread):
             # Delete the audio file if it exists
             if os.path.exists(self.audioName):
                 os.remove(self.audioName)
-                print(f"Deleted existing {self.audioName} file.")
+                print(f"Deleted existing {self.audioName} file.")          
 
-    def stop(self):
+    def pause(self):
+        self.stopEvent.clear()
+        print(f"Pausing wake-up word detection thread: {self.name}")
+
+    def unpause(self):
         self.stopEvent.set()
-        print(f"Stopping wake-up word detection thread: {self.name}")
+        print(f"Starting wake-up word detection thread: {self.name}")
 
 
 def has_all_keywords(recording: str, words: list[str]) -> bool:
@@ -88,15 +105,7 @@ def transcribeAudio(filename: str, duration: int = 5) -> str:
     return transcript_file
 
 
-def wakeUpWordDetector(audioName: str = "wakeUpWord.mp3") -> bool:
-    # Define the wake-up word
-    wake_up_word = "Lily"
-
-    # Record audio for a short duration (e.g., 3 seconds)
-    recordingTime = 2  # seconds
-    
-    with WorkerThreadLock:
-        recordAudio(audioName, recordingTime)
+def wakeUpWordDetector(wakeUpWords: list[str] = ["Lama", "lama"], audioName: str = "wakeUpWord.mp3") -> bool:
 
     # Call whisper to transcribe the audio
     transcriptFile = transcribeAudio(audioName, 1.5)
@@ -108,11 +117,14 @@ def wakeUpWordDetector(audioName: str = "wakeUpWord.mp3") -> bool:
         recording = f.read().strip()
         print(f"Transcribed text: {recording}")
 
-    if not re.search(fr"\b{wake_up_word}\b", recording):
-        return False
-    
-    print("Wake-up word detected!")
-    return True
+    # Find the wake up word
+    for wakeUpWord in wakeUpWords:
+        if re.search(fr"\b{wakeUpWord}\b", recording):
+            print("Wake-up word detected!")
+            return True
+
+    print("Wake-up word not detected.")
+    return False
 
 
 def voiceCommand(audioName: str = "audioRecording.mp3") -> str:
@@ -151,6 +163,8 @@ def sendInstructionToClient(client_ip: str, command: str):
 def shutDown():
     # Terminate the sendit.py process
     subprocess.run(["pkill", "-f", "sendit.py"])
+    subprocess.run(["rm", '*.mp3'], shell=True)
+    subprocess.run(["rm", '*.txt'], shell=True)
     print("sendit.py process terminated.")
 
 
@@ -158,12 +172,18 @@ def main():
     # Start the TCP server and network communication in a separate process
     process = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
 
-    wakeUpWordDetected = threading.Event()
-
     # Release worker threads
     workers = [wakeUpWordDetectorThread(name=f"WakeUpWordDetectorThread-{i+1}", 
                                         audioName=f"wakeUpWord-{i+1}.mp3", 
-                                        wakeUpWordDetectedSignal=wakeUpWordDetected) for i in range(2)] 
+                                        wakeUpWordDetectedSignal=wakeUpWordDetected) for i in range(NUM_THREAD)] 
+    # workers = []
+    # for i in range(NUM_THREAD):
+    #     workers.append(wakeUpWordDetectorThread(name=f"WakeUpWordDetectorThread-{i+1}",
+    #                                             audioName=f"wakeUpWord-{i+1}.mp3",
+    #                                             wakeUpWordDetectedSignal=wakeUpWordDetected))
+        
+    for worker in workers:
+        worker.start()
 
     while True:
 
@@ -172,16 +192,12 @@ def main():
            print("sendit.py has stopped. Restarting...")
            process = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
 
-        # Start the worker threads if they are not already running   
-        for worker in workers:
-            if not worker.is_alive():
-                worker.start()
-
         # Wait until the wake-up word is detected
         wakeUpWordDetected.wait()  
+
         # Shut down worker threads to free up the microphone for voice command recording
         for worker in workers:
-            worker.stop()
+            worker.pause()
 
         # Delete the voice command audio file if it exists
         if os.path.exists("audioRecording.mp3"):
@@ -191,8 +207,9 @@ def main():
         # Say yes! to notify user that wake-up word was detected
         subprocess.run(["termux-tts-speak", "Yes!"])        
 
-        # If wakeup word found, parse audio file
-        recording = voiceCommand()
+        with WorkerThreadLock:
+            # If wakeup word found, parse audio file
+            recording = voiceCommand()
 
         # Identify keysparse through every client and send instruction to valid clients
         allExist = False                # Tracks if all keys words exist in the recording for any client
@@ -219,7 +236,11 @@ def main():
             print(f"❌ No recognized client for this instruction.")
             # Optionally, you can send a message back to the server or take other actions here
 
+        wakeUpWordDetected.clear()  # Reset the event for the next detection
 
+        # Restart the worker threads
+        for worker in workers:
+            worker.unpause()
 
 # 1. Initialize the parser
 parser = argparse.ArgumentParser()
