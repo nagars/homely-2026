@@ -10,6 +10,7 @@ import json
 import re
 import time
 import threading
+import ollama
 
 clientsList = []  # List to hold all possible clients information
 
@@ -17,7 +18,7 @@ IPC_PATH = '/data/data/com.termux/files/home/homely/homelyIpc.sock'  # Path for 
 
 WorkerThreadLock = threading.Lock()  # Lock for synchronizing access to the microphone
 
-NUM_THREAD = 2
+NUM_THREAD = 4
 wakeUpWord = ["lama", "Lama"]  # Wake-up word to trigger the voice command detection
 wakeUpWordDetected = threading.Event()
 
@@ -52,10 +53,11 @@ class wakeUpWordDetectorThread(threading.Thread):
 
         while True:
 
-            self.stopEvent.wait()  # Wait until the thread is allowed to run    
             # Wait for access to mic
             with WorkerThreadLock:
+                self.stopEvent.wait()  # Wait until the thread is allowed to run    
                 # Record audio for 2 seconds
+                print(f"{self.name}: ", end="")
                 recordAudio(self.audioName, 2)
 
             # Check for wakeup word
@@ -91,14 +93,14 @@ def has_all_keywords(recording: str, words: list[str]) -> bool:
 def recordAudio(filename: str, duration: int):
     print(f"Recording audio for {duration} seconds...")
     subprocess.run(["termux-microphone-record", "-f", filename, "-l", str(duration)])
-    time.sleep(duration)  # Wait for the recording to finish
+    time.sleep(duration + 0.2)  # Wait for the recording to finish
 
 
 def transcribeAudio(filename: str, duration: int = 5) -> str:
     print(f"Transcribing audio from {filename}...")
-    subprocess.run(["whisper", filename, "--model", "tiny", "--no-paragraphs", "2> /dev/null"]) #tiny, tiny-q8_0, bas
+    subprocess.run(["whisper", filename, "--model", "tiny", "--no-paragraphs"], stderr=subprocess.DEVNULL) #tiny, tiny-q8_0, bas
     transcript_file = f"{filename.split('.')[0]}_TRANSCRIPT.txt"
-    time.sleep(duration)  # Wait for the transcription to finish
+    #time.sleep(duration)  # Wait for the transcription to finish
     if not os.path.exists(transcript_file):
         print(f"Error: {transcript_file} not found. Please check the transcription process.")
         return None
@@ -108,7 +110,7 @@ def transcribeAudio(filename: str, duration: int = 5) -> str:
 def wakeUpWordDetector(wakeUpWords: list[str] = ["Lama", "lama"], audioName: str = "wakeUpWord.mp3") -> bool:
 
     # Call whisper to transcribe the audio
-    transcriptFile = transcribeAudio(audioName, 1.5)
+    transcriptFile = transcribeAudio(audioName, 2)
     if transcriptFile is None:
         return False
 
@@ -163,24 +165,73 @@ def sendInstructionToClient(client_ip: str, command: str):
 def shutDown():
     # Terminate the sendit.py process
     subprocess.run(["pkill", "-f", "sendit.py"])
-    subprocess.run(["rm", '*.mp3'], shell=True)
-    subprocess.run(["rm", '*.txt'], shell=True)
+    subprocess.run(["rm", "*.mp3"], shell=True)
+    subprocess.run(["rm", "*.txt"], shell=True)
     print("sendit.py process terminated.")
+
+def processRecordingText(recording: str):
+    
+    # Identify keysparse through every client and send instruction to valid clients
+    allExist = False                # Tracks if all keys words exist in the recording for any client
+    validClientFound = False        # Checks if a client with the qpporpriate command keywords was found
+
+    # Parse through every client and check if the command keywords exist in the recording
+    for client in clientsList:
+        print(f"Checking client: {client.name} ({client.ip}) with commands: {client.commands}")
+
+        for commandKeyPair in client.commands:
+            keys = commandKeyPair.keys if hasattr(commandKeyPair, "keys") else commandKeyPair.get("keys", [])
+            command = commandKeyPair.command if hasattr(commandKeyPair, "command") else commandKeyPair.get("command", "")
+            print(f"  Checking command: {keys} -> {command}")
+
+            allExist = has_all_keywords(recording, keys)    # Check if all keywords exist in the recording for this command
+            # If all required keywords are found, send the command to the client
+            if allExist:
+                validClientFound = True
+                print(f"✅ Recognized client for this instruction: {client.name} ({client.ip})")
+                # Send to IP of client with command determined
+                sendInstructionToClient(client.ip, command)
+
+    if validClientFound == False:
+        print(f"❌ No recognized client for this instruction.")
+        return  False
+        # Optionally, you can send a message back to the server or take other actions here
+
+    return True  # Return True if a valid client was found and command sent
+
+def ExecOllama(recordingText):
+
+    model="llama3.2:3b"
+
+    messages = [
+    {"role": "system", "content": "You are a helpful assistant. Do not ask any followup questions. Just answer this question."},
+    {"role": "user", "content": f"Here is the text:\n\n{recordingText}"}
+    #{"role": "assistant", "content": "I have read your text. What would you like to know about it?"}
+    ]
+
+    # Send the entire history to Ollama
+    print(f"Calling {model}")
+    response = ollama.chat(model=model, messages=messages, stream=False)#, options={"num_predict": 1024})
+    print(response.message.content)
+
+    sleepTime = len(response.message.content)
+
+    subprocess.run(["termux-tts-speak", response.message.content])  
+    #time.sleep(sleepTime)
 
 
 def main():
     # Start the TCP server and network communication in a separate process
-    process = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
+    process0 = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
+
+    # Start Ollama server
+    #subprocess.run(["ollama", "serve", "2> /dev/null"])
+    process1 = subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     # Release worker threads
     workers = [wakeUpWordDetectorThread(name=f"WakeUpWordDetectorThread-{i+1}", 
                                         audioName=f"wakeUpWord-{i+1}.mp3", 
                                         wakeUpWordDetectedSignal=wakeUpWordDetected) for i in range(NUM_THREAD)] 
-    # workers = []
-    # for i in range(NUM_THREAD):
-    #     workers.append(wakeUpWordDetectorThread(name=f"WakeUpWordDetectorThread-{i+1}",
-    #                                             audioName=f"wakeUpWord-{i+1}.mp3",
-    #                                             wakeUpWordDetectedSignal=wakeUpWordDetected))
         
     for worker in workers:
         worker.start()
@@ -188,9 +239,13 @@ def main():
     while True:
 
         # Check if the process is running
-        if process.poll() is not None:
+        if process0.poll() is not None:
            print("sendit.py has stopped. Restarting...")
-           process = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
+           process0 = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
+
+        if process1.poll() is not None:
+           print("Ollama LLM server has stopped. Restarting...")
+           process1 = subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         # Wait until the wake-up word is detected
         wakeUpWordDetected.wait()  
@@ -207,34 +262,15 @@ def main():
         # Say yes! to notify user that wake-up word was detected
         subprocess.run(["termux-tts-speak", "Yes!"])        
 
-        with WorkerThreadLock:
-            # If wakeup word found, parse audio file
-            recording = voiceCommand()
+        # If wakeup word found, parse audio file
+        recordingText = voiceCommand()
 
-        # Identify keysparse through every client and send instruction to valid clients
-        allExist = False                # Tracks if all keys words exist in the recording for any client
-        validClientFound = False        # Checks if a client with the qpporpriate command keywords was found
+        validCommand = processRecordingText(recordingText)
 
-        # Parse through every client and check if the command keywords exist in the recording
-        for client in clientsList:
-            print(f"Checking client: {client.name} ({client.ip}) with commands: {client.commands}")
-
-            for commandKeyPair in client.commands:
-                keys = commandKeyPair.keys if hasattr(commandKeyPair, "keys") else commandKeyPair.get("keys", [])
-                command = commandKeyPair.command if hasattr(commandKeyPair, "command") else commandKeyPair.get("command", "")
-                print(f"  Checking command: {keys} -> {command}")
-
-                allExist = has_all_keywords(recording, keys)    # Check if all keywords exist in the recording for this command
-                # If all required keywords are found, send the command to the client
-                if allExist:
-                    validClientFound = True
-                    print(f"✅ Recognized client for this instruction: {client.name} ({client.ip})")
-                    # Send to IP of client with command determined
-                    sendInstructionToClient(client.ip, command)
-
-        if validClientFound == False:
-            print(f"❌ No recognized client for this instruction.")
-            # Optionally, you can send a message back to the server or take other actions here
+        if validCommand == False:
+            # Send to LLM for processing if no valid command was found
+            print("Sending to LLM for processing...")
+            ExecOllama(recordingText)
 
         wakeUpWordDetected.clear()  # Reset the event for the next detection
 
