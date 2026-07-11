@@ -11,6 +11,7 @@ import re
 import time
 import threading
 import ollama
+from pydub import AudioSegment
 
 clientsList = []  # List to hold all possible clients information
 
@@ -21,6 +22,8 @@ WorkerThreadLock = threading.Lock()  # Lock for synchronizing access to the micr
 NUM_THREAD = 4
 wakeUpWord = ["lama", "Lama"]  # Wake-up word to trigger the voice command detection
 wakeUpWordDetected = threading.Event()
+
+SILENCE_THRESHOLD = -50.0
 
 @dataclass
 class Commands:
@@ -53,6 +56,11 @@ class wakeUpWordDetectorThread(threading.Thread):
 
         while True:
 
+            # Delete the audio file if it exists
+            if os.path.exists(self.audioName):
+                os.remove(self.audioName)
+                print(f"Deleted existing {self.audioName} file.")   
+
             # Wait for access to mic
             with WorkerThreadLock:
                 self.stopEvent.wait()  # Wait until the thread is allowed to run    
@@ -60,17 +68,16 @@ class wakeUpWordDetectorThread(threading.Thread):
                 print(f"{self.name}: ", end="")
                 recordAudio(self.audioName, 2)
 
+            # Check if audio file is silence
+            if checkSilence(self.audioName) == True:
+                continue
+
             # Check for wakeup word
             self.wakeUpWordDetected = wakeUpWordDetector(wakeUpWord, self.audioName)
             
             if self.wakeUpWordDetected:
                 print(f"Wake-up word detected in thread: {self.name}")
-                self.wakeUpWordDetectedEvent.set()  # Signal that the wake-up word has been detected
-
-            # Delete the audio file if it exists
-            if os.path.exists(self.audioName):
-                os.remove(self.audioName)
-                print(f"Deleted existing {self.audioName} file.")          
+                self.wakeUpWordDetectedEvent.set()  # Signal that the wake-up word has been detected       
 
     def pause(self):
         self.stopEvent.clear()
@@ -89,6 +96,17 @@ def has_all_keywords(recording: str, words: list[str]) -> bool:
         for word in words
     )
 
+def checkSilence(filename: str):
+    # Load the audio file
+    audio = AudioSegment.from_file(filename)
+    
+    # audio.dBFS returns the average loudness of the entire file
+    print(f"Average loudness: {audio.dBFS:.2f} dBFS")
+    
+    if(audio.dBFS < SILENCE_THRESHOLD):
+        return True
+    
+    return False
 
 def recordAudio(filename: str, duration: int):
     print(f"Recording audio for {duration} seconds...")
@@ -211,13 +229,10 @@ def ExecOllama(recordingText):
 
     # Send the entire history to Ollama
     print(f"Calling {model}")
-    response = ollama.chat(model=model, messages=messages, stream=False)#, options={"num_predict": 1024})
+    response = ollama.chat(model=model, messages=messages, stream=False, options={"num_predict": 1024})
     print(response.message.content)
 
-    sleepTime = len(response.message.content)
-
     subprocess.run(["termux-tts-speak", response.message.content])  
-    #time.sleep(sleepTime)
 
 
 def main():
@@ -230,7 +245,7 @@ def main():
 
     # Release worker threads
     workers = [wakeUpWordDetectorThread(name=f"WakeUpWordDetectorThread-{i+1}", 
-                                        audioName=f"wakeUpWord-{i+1}.mp3", 
+                                        audioName=f"wakeUpWord-{i+1}.m4a", 
                                         wakeUpWordDetectedSignal=wakeUpWordDetected) for i in range(NUM_THREAD)] 
         
     for worker in workers:
