@@ -13,17 +13,22 @@ import threading
 import ollama
 from pydub import AudioSegment
 
+# Homely TCP Client Sub-System
 clientsList = []  # List to hold all possible clients information
-
 IPC_PATH = '/data/data/com.termux/files/home/homely/homelyIpc.sock'  # Path for the IPC socket
 
+# Wake-up word Detector Sub-System
 WorkerThreadLock = threading.Lock()  # Lock for synchronizing access to the microphone
-
+wakeUpWordDetected = threading.Event()
 NUM_THREAD = 4
 wakeUpWord = ["lama", "Lama"]  # Wake-up word to trigger the voice command detection
-wakeUpWordDetected = threading.Event()
+SILENCE_THRESHOLD = -45.0 # Decibels
 
-SILENCE_THRESHOLD = -50.0
+# Whisper Audio Transcriber
+WHISPER_MODEL = "base"
+
+# LLM Model
+LLM_MODEL = "gemma2:2b" #"qwen:1.8b"#"llama3.2:1b"
 
 @dataclass
 class Commands:
@@ -96,6 +101,7 @@ def has_all_keywords(recording: str, words: list[str]) -> bool:
         for word in words
     )
 
+
 def checkSilence(filename: str):
     # Load the audio file
     audio = AudioSegment.from_file(filename)
@@ -108,6 +114,7 @@ def checkSilence(filename: str):
     
     return False
 
+
 def recordAudio(filename: str, duration: int):
     print(f"Recording audio for {duration} seconds...")
     subprocess.run(["termux-microphone-record", "-f", filename, "-l", str(duration)])
@@ -116,7 +123,7 @@ def recordAudio(filename: str, duration: int):
 
 def transcribeAudio(filename: str, duration: int = 5) -> str:
     print(f"Transcribing audio from {filename}...")
-    subprocess.run(["whisper", filename, "--model", "tiny", "--no-paragraphs"], stderr=subprocess.DEVNULL) #tiny, tiny-q8_0, bas
+    subprocess.run(["whisper", filename, "--model", WHISPER_MODEL, "--no-paragraphs"], stderr=subprocess.DEVNULL) #tiny, tiny-q8_0, bas
     transcript_file = f"{filename.split('.')[0]}_TRANSCRIPT.txt"
     #time.sleep(duration)  # Wait for the transcription to finish
     if not os.path.exists(transcript_file):
@@ -213,13 +220,10 @@ def processRecordingText(recording: str):
     if validClientFound == False:
         print(f"❌ No recognized client for this instruction.")
         return  False
-        # Optionally, you can send a message back to the server or take other actions here
 
     return True  # Return True if a valid client was found and command sent
 
 def ExecOllama(recordingText):
-
-    model="llama3.2:3b"
 
     messages = [
     {"role": "system", "content": "You are a helpful assistant. Do not ask any followup questions. Just answer this question."},
@@ -228,8 +232,10 @@ def ExecOllama(recordingText):
     ]
 
     # Send the entire history to Ollama
-    print(f"Calling {model}")
-    response = ollama.chat(model=model, messages=messages, stream=False, options={"num_predict": 1024})
+    print(f"Calling {LLM_MODEL}")
+    response = ollama.chat(model=LLM_MODEL, messages=messages, stream=False, 
+                           options={"num_predict": 256, "num_ctx": 1024, 
+                                    "num_thread": 4})
     print(response.message.content)
 
     subprocess.run(["termux-tts-speak", response.message.content])  
