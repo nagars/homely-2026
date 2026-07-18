@@ -193,6 +193,7 @@ def shutDown():
     subprocess.run(["rm", "*.txt"], shell=True)
     print("sendit.py process terminated.")
 
+
 def processRecordingText(recording: str):
     
     # Identify keysparse through every client and send instruction to valid clients
@@ -231,9 +232,11 @@ def ExecOllama(recordingText):
     ]
 
     # Send the entire history to Ollama
+    # num_ctx sets the context window which includes the prompt provided and generated output
+    # num_predict sets the output size that can be generated
     print(f"Calling {LLM_MODEL}")
     response = ollama.chat(model=LLM_MODEL, messages=messages, stream=False, 
-                           options={"num_predict": 256, "num_ctx": 1024, 
+                           options={"num_predict": 256, "num_ctx": 512, 
                                     "num_thread": 4})
     print(response.message.content)
 
@@ -290,12 +293,18 @@ def main():
         # If wakeup word found, parse audio file
         recordingText = voiceCommand()
 
+        # Returns true if the voice command meets requirements to send instruction to 
+        # a client via TCP
         validCommand = processRecordingText(recordingText)
 
         if validCommand == False:
-            # Send to LLM for processing if no valid command was found
-            print("Sending to LLM for processing...")
-            ExecOllama(recordingText)
+            # Check if the LLM enable flag is set
+            if f_enableLLM == True:
+                # Send to LLM for processing if no valid command was found
+                print("Sending to LLM for processing...")
+                ExecOllama(recordingText)
+            else:
+                print("Invalid voice command!")
 
         wakeUpWordDetected.clear()  # Reset the event for the next detection
 
@@ -308,11 +317,13 @@ parser = argparse.ArgumentParser()
 
 # 2. Add arguments
 parser.add_argument("Client_Json", type=str, help="Path to the JSON file containing client list and instructions")
+parser.add_argument("--noLLM", action="store_true")
 
 # 3. Parse the arguments
 args = parser.parse_args()
 
 json_file = args.Client_Json
+f_enableLLM = args.noLLM
 
 # Open the JSON file and load the clients list
 if os.path.exists(json_file):
