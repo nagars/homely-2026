@@ -20,7 +20,7 @@ IPC_PATH = '/data/data/com.termux/files/home/homely/homelyIpc.sock'  # Path for 
 # Wake-up word Detector Sub-System
 WorkerThreadLock = threading.Lock()  # Lock for synchronizing access to the microphone
 wakeUpWordDetected = threading.Event()
-NUM_THREAD = 4
+NUM_WORKER_THREADS = 3
 wakeUpWord = ["lama", "Lama"]  # Wake-up word to trigger the voice command detection
 SILENCE_THRESHOLD = -45.0 # Decibels
 
@@ -125,14 +125,13 @@ def transcribeAudio(filename: str, duration: int = 5) -> str:
     print(f"Transcribing audio from {filename}...")
     subprocess.run(["whisper", filename, "--model", WHISPER_MODEL, "--no-paragraphs"], stderr=subprocess.DEVNULL) #tiny, tiny-q8_0, bas
     transcript_file = f"{filename.split('.')[0]}_TRANSCRIPT.txt"
-    #time.sleep(duration)  # Wait for the transcription to finish
     if not os.path.exists(transcript_file):
         print(f"Error: {transcript_file} not found. Please check the transcription process.")
         return None
     return transcript_file
 
 
-def wakeUpWordDetector(wakeUpWords: list[str] = ["Lama", "lama"], audioName: str = "wakeUpWord.mp3") -> bool:
+def wakeUpWordDetector(wakeUpWords: list[str] = ["Lama", "lama"], audioName: str = "wakeUpWord.m4a") -> bool:
 
     # Call whisper to transcribe the audio
     transcriptFile = transcribeAudio(audioName, 2)
@@ -154,7 +153,7 @@ def wakeUpWordDetector(wakeUpWords: list[str] = ["Lama", "lama"], audioName: str
     return False
 
 
-def voiceCommand(audioName: str = "audioRecording.mp3") -> str:
+def voiceCommand(audioName: str = "audioRecording.m4a") -> str:
     # Record audio for a short duration (e.g., 5 seconds)
     recordingTime = 5  # seconds
     recordAudio(audioName, recordingTime)
@@ -190,7 +189,7 @@ def sendInstructionToClient(client_ip: str, command: str):
 def shutDown():
     # Terminate the sendit.py process
     subprocess.run(["pkill", "-f", "sendit.py"])
-    subprocess.run(["rm", "*.mp3"], shell=True)
+    subprocess.run(["rm", "*.m4a"], shell=True)
     subprocess.run(["rm", "*.txt"], shell=True)
     print("sendit.py process terminated.")
 
@@ -242,6 +241,10 @@ def ExecOllama(recordingText):
 
 
 def main():
+
+    #voice command audio file
+    audioFile = "audioRecording.m4a"
+
     # Start the TCP server and network communication in a separate process
     process0 = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
 
@@ -252,7 +255,8 @@ def main():
     # Release worker threads
     workers = [wakeUpWordDetectorThread(name=f"WakeUpWordDetectorThread-{i+1}", 
                                         audioName=f"wakeUpWord-{i+1}.m4a", 
-                                        wakeUpWordDetectedSignal=wakeUpWordDetected) for i in range(NUM_THREAD)] 
+                                        wakeUpWordDetectedSignal=wakeUpWordDetected)
+                                        for i in range(NUM_WORKER_THREADS)] 
         
     for worker in workers:
         worker.start()
@@ -276,9 +280,9 @@ def main():
             worker.pause()
 
         # Delete the voice command audio file if it exists
-        if os.path.exists("audioRecording.mp3"):
-            os.remove("audioRecording.mp3")
-            print("Deleted existing audioRecording.mp3 file.")
+        if os.path.exists(audioFile):
+            os.remove(audioFile)
+            print(f"Deleted existing {audioFile} file.")
         
         # Say yes! to notify user that wake-up word was detected
         subprocess.run(["termux-tts-speak", "Yes!"])        
