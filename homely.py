@@ -1,36 +1,30 @@
 import argparse
-from asyncio import sleep
 from dataclasses import dataclass
-from email.mime import text
 import os
 import subprocess
 import sys
 import socket
 import json
 import re
-import time
 import threading
 import ollama
 from pydub import AudioSegment
 import queue
 import io
+import glob
 
 # Homely TCP Client Sub-System
 clientsList = []  # List to hold all possible clients information
 IPC_PATH = '/data/data/com.termux/files/home/homely/homelyIpc.sock'  # Path for the IPC socket
 
-# Wake-up word Detector Sub-System
-WorkerThreadLock = threading.Lock()  # Lock for synchronizing access to the audio message queue
-wakeUpWordDetected = threading.Event()
-terminateWorkerThread = threading.Event()
-NUM_WORKER_THREADS = 3
+NUM_WORKER_THREADS = 2
 wakeUpWord = ["lama", "Lama"]  # Wake-up word to trigger the voice command detection
 SILENCE_THRESHOLD = -45.0 # Decibels
-audio_queue = queue.Queue()
+wakeUpWorkers = []      # List of worker thread to catch the wake up word
 
 # Audio streaming thread
 AUDIO_SAMPLING_FREQ = 16000 # 16 Khz
-pauseAudioStreamerThread = threading.Event()
+audioStreamerWorker = None  # Audio streamer thread
 
 # Whisper Audio Transcriber
 WHISPER_MODEL = "base"
@@ -49,21 +43,112 @@ class Client:
     name: str
     commands: list[Commands]  # List of commands associated with the client
 
-class wakeUpWordDetectorThread(threading.Thread):
-    def __init__(self, name: str, audioName: str, wakeUpWordDetectedSignal: threading.Event):
+
+class streamAudioWorkerThread(threading.Thread):
+
+    def __init__(self, chunkSizeSec: int = 2, audioQueueLimit: int = 5):
         super().__init__()
-        self.audioName = audioName
-        self.wakeUpWordDetected = False
+        self.terminateAudioStreamer = threading.Event()     # Event signal to terminate thread
+        self.pauseAudioStreamerEvent = threading.Event()    # Event signal to pause thread
+        self.recordingTime = chunkSizeSec                   # Time in sec each chunk represents
+        self.audioQueueLimit = audioQueueLimit              # Limit queue messages
+        self.audioQueue = queue.Queue()                     # Queue to put audio chunks on
+
+    def run(self):
+        print("\n[Audio Streamer]: listening to stdin...", file=sys.stderr)    
+        self.unpause()
+
+        try:
+            while True:
+                
+                # Script is being terminated
+                if self.terminateAudioStreamer.is_set():
+                    return
+
+                # Thread was paused
+                self.pauseAudioStreamerEvent.wait()
+
+                # Receive audio via stdin
+                # Split into chunks
+                # Audio is recorded at 16Khz (2 bytes per sample)
+                # 1 sec = 2x16000 bytes
+                
+                # STDIN read audio being streamed by sister process
+                chunk = sys.stdin.buffer.read(self.recordingTime*2*AUDIO_SAMPLING_FREQ)
+                
+                if not chunk:
+                    print("[Audio Streamer]: No audio stream...")
+                    continue
+                
+                # If the pause command came in while we are waiting for audio data
+                if not self.pauseAudioStreamerEvent.is_set():
+                    print("[Audio Streamer]: Pause command came during audio stream read, discarding chunk!")
+                    continue
+
+                # Put data in queue. If queue is full, this will block 
+                self.audioQueue.put(chunk)
+
+                queueCount = self.audioQueue.qsize()
+                print(f"[Audio Streamer]: Queue Count: {queueCount}")
+
+                # Flush buffer if queue has reached upper limit
+                if(queueCount > self.audioQueueLimit):
+                    self.flushAudioStreamQueue()
+                
+        except Exception as e:
+            print(f"[Audio Streamer] Error: {e}", file=sys.stderr)
+
+
+    def getAudioChunk(self):
+        # Return a tuple of the chuck and the time in sec it represents
+        return (self.audioQueue.get(), self.recordingTime)
+
+    def flushAudioStreamQueue(self):
+        # Flush the audio message queue
+        print("[Audio Streamer]: Flushing audio stream!")
+        try:
+            while True:
+                self.audioQueue.get_nowait()
+        except queue.Empty:
+            pass   
+
+    def pause(self):
+        print("[Audio Streamer]: Pausing Audio Stream!")
+        self.pauseAudioStreamerEvent.clear()
+
+    def unpause(self):
+        print("[Audio Streamer]: Starting Audio Stream!")
+        self.flushAudioStreamQueue()
+        self.pauseAudioStreamerEvent.set()
+
+    def terminate(self):
+        print("[Audio Streamer]: Terminating Audio Stream!")
+        self.terminateAudioStreamer.set()
+
+
+class wakeUpWordDetectorThread(threading.Thread):
+    def __init__(self, name: str, audioName: str, 
+                 wakeUpWordDetectedSignal: threading.Event, 
+                 workerThreadSyncLock: threading.Lock,
+                 audioStreamer: streamAudioWorkerThread):
+        
+        super().__init__()
+        self.audioName = audioName          # Name of audio file to save chuck as
+        self.wakeUpWordDetected = False     
         self.name = name
-        self.wakeUpWordDetectedEvent = wakeUpWordDetectedSignal
-        self.stopEvent = threading.Event()
+        self.wakeUpWordDetectedEvent = wakeUpWordDetectedSignal # Signal to all threads
+        self.workerThreadLock = workerThreadSyncLock    # Synchronization lock for audio queue
+        self.audioStreamer = audioStreamer              # Class handling incoming audio stream
+
+        self.pauseWorkerEvent = threading.Event()       # Event signal to pause thread
+        self.terminateWorkerEvent = threading.Event()   # Event signal to terminate thread
 
     def run(self):
        
         # Delete the audio file if it exists
         if os.path.exists(self.audioName):
             os.remove(self.audioName)
-            print(f"Deleted existing {self.audioName} file.")
+            print(f"[{self.name}]: Deleted existing {self.audioName} file.")
 
         self.unpause()
 
@@ -72,48 +157,62 @@ class wakeUpWordDetectorThread(threading.Thread):
             # Delete the audio file if it exists
             if os.path.exists(self.audioName):
                 os.remove(self.audioName)
-                print(f"Deleted existing {self.audioName} file.")   
+                print(f"[{self.name}]: Deleted existing {self.audioName} file.")   
 
             # Script is being terminated
-            if terminateWorkerThread.is_set():
+            if self.terminateWorkerEvent.is_set():
                 return
 
             # Wait for access to audio streamer queue
-            with WorkerThreadLock:
-                self.stopEvent.wait()  # Wait until the thread is allowed to run    
+            with self.workerThreadLock:
+                self.pauseWorkerEvent.wait()  # Wait until the thread is allowed to run    
                 # Pull chunk from message queue
-                audioChunk = audio_queue.get()
+                audioChunk = self.audioStreamer.getAudioChunk()[0]
                 
             # Check if audio is not silent and save to file
-            # Return flase if silent.
+            # Return false if silent.
             if saveValidChunk(self.audioName, audioChunk, silenceCheck=True) == False:
                 continue
 
-            if not self.stopEvent.is_set():
-                print("Pause request came in while saving audio file, catch here!")
+            # Pause thread event occurred
+            if not self.pauseWorkerEvent.is_set():
+                print(f"[{self.name}]: Pause request came in while saving chuck to audio file, Discarding chunk!")
                 continue
 
             # Check for wakeup word
             self.wakeUpWordDetected = wakeUpWordDetector(wakeUpWord, self.audioName)
             
-            if not self.stopEvent.is_set():
-                print("Pause request came in while analysing the audio file, catch here!")
-                continue
+            # if not self.pauseWorkerEvent.is_set():
+            #     print("Pause request came in while analyzing the audio file, catch here!")
+            #     continue
         
             if self.wakeUpWordDetected:
-                print(f"Wake-up word detected in thread: {self.name}")
+                print(f"[{self.name}]: Wake-up word detected! ")
                 self.wakeUpWordDetectedEvent.set()  # Signal that the wake-up word has been detected       
 
     def pause(self):
-        self.stopEvent.clear()
-        print(f"Pausing wake-up word detection thread: {self.name}")
+        self.pauseWorkerEvent.clear()
+        print(f"[{self.name}]: Pausing Thread")
 
     def unpause(self):
-        self.stopEvent.set()
-        print(f"Starting wake-up word detection thread: {self.name}")
+        self.pauseWorkerEvent.set()
+        print(f"\n[{self.name}]: Starting Thread")
+
+    def terminate(self):
+        self.terminateWorkerEvent.set()
+        print(f"[{self.name}]: Terminating Thread")
 
 
-def saveValidChunk(audioFileName, audioChunk, silenceCheck: bool = True):
+def has_all_keywords(recording: str, words: list[str]) -> bool:
+    if not words:
+        return False
+    return all(
+        re.search(r'\b' + re.escape(word) + r'\b', recording, re.IGNORECASE)
+        for word in words
+    )
+
+
+def saveValidChunk(audioFileName: str, audioChunk, silenceCheck: bool = True):
     # Convert the raw byte chunk into a Pydub AudioSegment
     # Termux defaults: 16-bit (sample_width=2), Mono (channels=1)
     audio_segment = AudioSegment.from_raw(
@@ -135,79 +234,6 @@ def saveValidChunk(audioFileName, audioChunk, silenceCheck: bool = True):
     print(f'Saved audio chunk to file in thread: {audioFileName}')
 
     return True
-
-def streamAudioWorker():
-
-    recordingTime = 2       # Recording for each chunk
-
-    print("\nlistening to stdin...", file=sys.stderr)    
-    pauseAudioStreamerThread.set()
-
-    try:
-        while True:
-            
-            # Script is being terminated
-            if terminateWorkerThread.is_set():
-                return
-
-            pauseAudioStreamerThread.wait()
-
-            # Receive audio via stdin
-            # Split into chunks
-            # Audio is recorded at 16Khz (2 bytes per sample)
-            # 1 Chunk = 2 sec = 2x2x16000 bytes
-            
-            # STDIN read 
-            chunk = sys.stdin.buffer.read(recordingTime*2*AUDIO_SAMPLING_FREQ) #os.read(0, recordingTime*2*AUDIO_SAMPLING_FREQ)
-            
-            if not chunk:
-                print("No audio steam...")
-                continue
-            
-            # If the pause command came in while we wait for audio data, catch it here
-            if not pauseAudioStreamerThread.is_set():
-                print("Pause command came during audio stream read, discarding chunk.")
-                continue
-
-            # Put data in queue. If queue is full, this will block 
-            audio_queue.put(chunk)
-
-            print(f"Queue Count: {audio_queue.qsize()}")
-            
-    except Exception as e:
-        print(f"[Producer] Error: {e}", file=sys.stderr)
-    finally:
-        pass
-        # # Signal the consumer that no more data is coming
-        # audio_queue.put(None)
-        # print("[Producer] Thread stopped.", file=sys.stderr)
-
-def flushAudioStreamQueue():
-    # Flush the audio message queue
-    try:
-        while True:
-            audio_queue.get_nowait()
-    
-    except queue.Empty:
-        pass   
-
-def pauseAudioStreamer():
-    print("Stopping Audio Stream!")
-    pauseAudioStreamerThread.clear()
-
-def unpauseAudioStreamer():
-    print("Restarting Audio Stream!")
-    flushAudioStreamQueue()
-    pauseAudioStreamerThread.set()
-
-def has_all_keywords(recording: str, words: list[str]) -> bool:
-    if not words:
-        return False
-    return all(
-        re.search(r'\b' + re.escape(word) + r'\b', recording, re.IGNORECASE)
-        for word in words
-    )
-
 
 def transcribeAudio(filename: str, duration: int = 5) -> str:
     print(f"Transcribing audio from {filename}...")
@@ -241,13 +267,27 @@ def wakeUpWordDetector(wakeUpWords: list[str] = ["Lama", "lama"], audioName: str
     return False
 
 
-def voiceCommand(audioFileName: str = "audioRecording.m4a") -> str:
+def voiceCommand(audioStreamer: streamAudioWorkerThread, audioFileName: str = "audioRecording.m4a") -> str:
     # Record audio for a short duration (e.g., 5 seconds)
     recordingTime = 5  # seconds
+    audioRecording = bytearray()
 
-    audioChunk = sys.stdin.buffer.read(recordingTime*2*AUDIO_SAMPLING_FREQ)
+    # audioChunk = sys.stdin.buffer.read(recordingTime*2*AUDIO_SAMPLING_FREQ)
+    audioChunk, chunkTimeSec = audioStreamer.getAudioChunk()
 
-    # Save audio chunk if not silent
+    # Determine number of chunks needed based on recording time required and 
+    # recording time of each chunk
+    numChunksNeeded = recordingTime // chunkTimeSec + (recordingTime % chunkTimeSec > 0)
+
+    audioRecording.extend(audioChunk)
+    numChunksNeeded-= 1
+
+    # Keep collecting audio chunks
+    while not numChunksNeeded == 0:
+        audioRecording.extend(audioStreamer.getAudioChunk()[0])
+        numChunksNeeded-= 1
+
+    # Save audio if not silent
     if saveValidChunk(audioFileName, audioChunk) == False: #, silenceCheck=False)
         return None
 
@@ -281,21 +321,36 @@ def sendInstructionToClient(client_ip: str, command: str):
 
 def shutDown():
 
-    terminateWorkerThread.set()
+    # Terminate all worker threads
+    try:
+        audioStreamerWorker.terminate()
+    except Exception as e:
+        print(f"Error terminating audio streamer: {e}", file=sys.stderr)
+
+    # Force close audio stream
+    try:
+        sys.stdin.close()
+    except Exception:
+        pass
+
+    for worker in wakeUpWorkers:
+        try:
+            worker.terminate()
+        except Exception as e:
+            print(f"Error terminating worker: {e}", file=sys.stderr)
 
     # Terminate the sendit.py process
     subprocess.run(["pkill", "-f", "sendit.py"])
-    print("sendit.py process terminated.")
-    subprocess.run(["rm", "*.m4a"], shell=True)
-    subprocess.run(["rm", "*.txt"], shell=True)
-    
-    print("[System] Stopping Termux microphone recording hardware...", file=sys.stderr)
-    subprocess.run(
-        ["termux-microphone-record", "-q"], 
-        stdout=subprocess.DEVNULL, 
-        stderr=subprocess.DEVNULL
-    )
 
+    # Delete transcript files
+    txt_files = glob.glob("*.txt")
+    for file in txt_files:
+        os.remove(file)
+
+    # Delete audio files
+    m4a_files = glob.glob("*.m4a")
+    for file in m4a_files:
+        os.remove(file)
 
 def processRecordingText(recording: str):
     
@@ -326,7 +381,8 @@ def processRecordingText(recording: str):
 
     return True  # Return True if a valid client was found and command sent
 
-def ExecOllama(recordingText):
+
+def ExecOllama(recordingText: str):
 
     messages = [
     {"role": "system", "content": "You are a helpful assistant. Do not ask any followup questions. Just answer this question."},
@@ -340,7 +396,7 @@ def ExecOllama(recordingText):
     print(f"Calling {LLM_MODEL}")
     response = ollama.chat(model=LLM_MODEL, messages=messages, stream=False, 
                            options={"num_predict": 256, "num_ctx": 512, 
-                                    "num_thread": 4})
+                                    "num_thread": 3})
     print(response.message.content)
 
     subprocess.run(["termux-tts-speak", response.message.content])  
@@ -348,65 +404,76 @@ def ExecOllama(recordingText):
 
 def main():
 
-    #voice command audio file
+    # Audio file to save voice command
     audioFile = "audioRecording.m4a"
+
+    wakeUpWordDetected = threading.Event() # Alerts all worker threads if a wake up word is detected
+    WorkerThreadLock = threading.Lock()  # Lock for synchronizing access to the audio message queue
 
     # Start the TCP server and network communication in a separate process
     process0 = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
 
-    # Start Ollama server
-    #subprocess.run(["ollama", "serve", "2> /dev/null"])
+    # Start Ollama server for LLM
     process1 = subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    # Release worker threads
-    workers = [wakeUpWordDetectorThread(name=f"WakeUpWordDetectorThread-{i+1}", 
-                                        audioName=f"wakeUpWord-{i+1}.m4a", 
-                                        wakeUpWordDetectedSignal=wakeUpWordDetected)
-                                        for i in range(NUM_WORKER_THREADS)] 
-        
-    for worker in workers:
-        worker.start()
+    # Audio Streamer thread from STDIN
+    global audioStreamerWorker
+    audioStreamerWorker = streamAudioWorkerThread()
 
-    audioStreamerThread = threading.Thread(target=streamAudioWorker)
-    audioStreamerThread.start()
+    # Wake up word detection worker threads
+    global wakeUpWorkers
+    wakeUpWorkers = [wakeUpWordDetectorThread(name=f"WakeUpWordDetectorThread-{i+1}", 
+                                        audioName=f"wakeUpWord-{i+1}.m4a", 
+                                        wakeUpWordDetectedSignal=wakeUpWordDetected,
+                                        workerThreadSyncLock = WorkerThreadLock, # Lock for synchronizing access to the audio message queue)
+                                        audioStreamer = audioStreamerWorker)  
+                                        for i in range(NUM_WORKER_THREADS)] 
+    # Release threads
+    audioStreamerWorker.daemon = True 
+    audioStreamerWorker.start()
+
+    for worker in wakeUpWorkers:
+        worker.daemon = True
+        worker.start()
 
     while True:
 
         # Check if the process is running
         if process0.poll() is not None:
-           print("sendit.py has stopped. Restarting...")
+           print("[Main]: sendit.py has stopped. Restarting...")
            process0 = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
 
         if process1.poll() is not None:
-           print("Ollama LLM server has stopped. Restarting...")
+           print("[Main]: Ollama LLM server has stopped. Restarting...")
            process1 = subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         # Wait until the wake-up word is detected
         wakeUpWordDetected.wait()  
 
-        # Shut down worker threads to free up the microphone for voice command recording
-        for worker in workers:
+        # Pause worker threads to keep them from consuming audio chunks
+        for worker in wakeUpWorkers:
             worker.pause()
 
         # Delete the voice command audio file if it exists
         if os.path.exists(audioFile):
             os.remove(audioFile)
-            print(f"Deleted existing {audioFile} file.")
+            print(f"[Main]: Deleted existing {audioFile} file.")
         
         # Say yes! to notify user that wake-up word was detected
         subprocess.run(["termux-tts-speak", "Yes!"])     
-        
-        flushAudioStreamQueue()
 
-        # If wakeup word found, parse audio file
-        recordingText = voiceCommand()
+        # Flush the message queue filled with the audio stream chunks
+        audioStreamerWorker.flushAudioStreamQueue()
 
-        # If recording exists
+        # If wakeup word found, save a larger audio chuck and parse audio file
+        recordingText = voiceCommand(audioStreamer=audioStreamerWorker)
+
+        # If a valid recording was made and the file exists
         if recordingText != None:
             
             # Pause audioStreamer worker to prevent the queue from filling up while
             # the audio command is being processed
-            pauseAudioStreamer()
+            audioStreamerWorker.pause()
 
             # Returns true if the voice command meets requirements to send instruction to 
             # a client via TCP
@@ -416,28 +483,30 @@ def main():
                 # Check if the LLM enable flag is set
                 if not f_enableLLM == True:
                     # Send to LLM for processing if no valid command was found
-                    print("Sending to LLM for processing...")
+                    print("[Main]: Sending to LLM for processing...")
                     ExecOllama(recordingText)
                 else:
-                    print("Invalid voice command!")
+                    print("[Main]: Invalid voice command!")
 
             # Restart audio stream worker thread
-            unpauseAudioStreamer()
+            audioStreamerWorker.unpause()
 
-        wakeUpWordDetected.clear()  # Reset the event for the next detection
+        # Reset the event for the next detection
+        wakeUpWordDetected.clear()  
 
         # Restart the worker threads
-        for worker in workers:
+        for worker in wakeUpWorkers:
             worker.unpause()
 
-# 1. Initialize the parser
+
+# Initialize the parser
 parser = argparse.ArgumentParser()
 
-# 2. Add arguments
+# Add arguments
 parser.add_argument("Client_Json", type=str, help="Path to the JSON file containing client list and instructions")
 parser.add_argument("--noLLM", action="store_true")
 
-# 3. Parse the arguments
+# Parse the arguments
 args = parser.parse_args()
 
 json_file = args.Client_Json
@@ -475,3 +544,4 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         shutDown()
         print("\n🛑 Stopping!")
+        os._exit(0)
