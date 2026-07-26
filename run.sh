@@ -5,6 +5,7 @@ pulseaudio --start --exit-idle-time=-1
 pactl load-module module-sles-source
 
 # Start homely
+# stdbuf -o0: Disabled linux kernel buffer
 # rec: Starts the audio recording
 # -q: Stands for Quiet mode
 # --buffer 32: Buffer size. This forces the system to send audio data almost instantly, ensuring ultra-low latency
@@ -16,5 +17,5 @@ pactl load-module module-sles-source
 # --: Tells rec to output the audio stream directly to stdout
 # -|: Pipes data to python scrypt
 # -u: Unbuffered IO (stdin, stdout, stderr)
-rec -q --buffer 32  -c 1 -r 16000 -b 16 -e signed-integer -t raw - | python3 -u homely.py clients.json
+stdbuf -o0 rec -q --buffer 32  -c 1 -r 16000 -b 16 -e signed-integer -t raw - | python3 -u homely.py clients.json
 
