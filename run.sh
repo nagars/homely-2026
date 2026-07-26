@@ -16,6 +16,7 @@ pactl load-module module-sles-source
 # -t raw: Forces the output format to be raw PCM audio
 # --: Tells rec to output the audio stream directly to stdout
 # -|: Pipes data to python scrypt
+# -dd: Reduce pipe buffer size
 # -u: Unbuffered IO (stdin, stdout, stderr)
 stdbuf -o0 rec -q --buffer 32  -c 1 -r 16000 -b 16 -e signed-integer -t raw - | dd bs=4k iflag=fullblock | python3 -u homely.py clients.json
 

@@ -22,7 +22,7 @@ IPC_PATH = '/data/data/com.termux/files/home/homely/homelyIpc.sock'  # Path for 
 NUM_WORKER_THREADS = 3
 # Say Lama to wake up the system
 wakeUpWord = ["lama", "Lama", "lamma", "Lamma", "Lammar", "Lamar"]  # Wake-up word to trigger the voice command detection
-SILENCE_THRESHOLD = -45.0 # Decibels
+SILENCE_THRESHOLD = -40.0 # Decibels
 wakeUpWorkers = []      # List of worker thread to catch the wake up word
 
 # Audio streaming thread
