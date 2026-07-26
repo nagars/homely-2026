@@ -1,0 +1,6 @@
+[submodule "homely"]
+	path = homely
+	url = git@github.com:nagars/homely.git
+[submodule "termux-whisper"]
+	path = termux-whisper
+	url = git@github.com:nagars/termux-whisper.git
