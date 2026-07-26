@@ -13,6 +13,7 @@ import queue
 import io
 import glob
 import time
+from collections import deque
 
 # Homely TCP Client Sub-System
 clientsList = []  # List to hold all possible clients information
@@ -45,27 +46,27 @@ class Client:
     name: str
     commands: list[Commands]  # List of commands associated with the client
 
-# Create a global lock
+# Create a global lock for printing to terminal
 print_lock = threading.Lock()
-
+# Thread safe print
 def safe_print(*args, **kwargs):
     with print_lock:
         print(*args, **kwargs)
 
 class streamAudioWorkerThread(threading.Thread):
 
-    def __init__(self, chunkSizeSec: int = 2, audioQueueLimit: int = 3):
+    def __init__(self, chunkSizeSec: float = 0.5, audioQueueLimit: int = 4):
         super().__init__()
         self.terminateAudioStreamer = threading.Event()     # Event signal to terminate thread
         self.pauseAudioStreamerEvent = threading.Event()    # Event signal to pause thread
         self.recordingTime = chunkSizeSec                   # Time in sec each chunk represents
         self.audioQueueLimit = audioQueueLimit              # Limit queue messages
-        self.audioQueue = queue.Queue()                     # Queue to put audio chunks on
+        self.audioQueue = queue.Queue()                    # Queue to put audio chunks on
+        self.soxProcess = None 
 
     def run(self):
         safe_print("\n[Audio Streamer]: listening to stdin...", file=sys.stderr)    
-        self.unpause()
-
+ 
         try:
             while True:
                 
@@ -73,83 +74,43 @@ class streamAudioWorkerThread(threading.Thread):
                 if self.terminateAudioStreamer.is_set():
                     return
 
-                # Thread was paused
-                self.pauseAudioStreamerEvent.wait()
-
                 # Receive audio via stdin
                 # Split into chunks
                 # Audio is recorded at 16Khz (2 bytes per sample)
                 # 1 sec = 2x16000 bytes
                 
                 # STDIN read audio being streamed by sister process
-                chunk = sys.stdin.buffer.read(self.recordingTime*2*AUDIO_SAMPLING_FREQ)
+                chunk = sys.stdin.buffer.read(int(self.recordingTime*2*AUDIO_SAMPLING_FREQ))
 
                 if not chunk:
                     safe_print("[Audio Streamer]: No audio stream...")
-                    continue
-                
-                # If the pause command came in while we are waiting for audio data
-                if not self.pauseAudioStreamerEvent.is_set():
-                    safe_print("[Audio Streamer]: Pause command came during audio stream read, discarding chunk!")
                     continue
 
                 # Put data in queue. If queue is full, this will block 
                 self.audioQueue.put(chunk)
 
                 queueCount = self.audioQueue.qsize()
-                safe_print(f"[Audio Streamer]: Queue Count: {queueCount}")
+                # safe_print(f"[Audio Streamer]: Queue Count: {queueCount}")
 
                 # Flush buffer if queue has reached upper limit
                 if(queueCount > self.audioQueueLimit):
-                    self.flushStdinBuffer()
                     self.flushAudioStreamQueue()
                 
         except Exception as e:
             safe_print(f"[Audio Streamer] Error: {e}", file=sys.stderr)
 
-
     def getAudioChunk(self):
         # Return a tuple of the chuck and the time in sec it represents
         return (self.audioQueue.get(), self.recordingTime)
 
-    def flushStdinBuffer(self):
-        # Disable blocking mode of stdin
-        os.set_blocking(sys.stdin.fileno(), False)
-        safe_print("[Audio Streamer]: Flushing Audio Stream STDIN Buffer!")
-        try:
-            while True:
-                # Read and throw away chunks until the OS pipe buffer is empty
-                staleData = sys.stdin.buffer.read(4096)
-                if not staleData:
-                    break
-        except BlockingIOError:
-            pass
-        finally:
-            # Restore blocking mode
-            os.set_blocking(sys.stdin.fileno(), True)
-
     def flushAudioStreamQueue(self):
-        # Flush the audio message queue
+        # Flush the audio message queue by rapidly consuming every message
         safe_print("[Audio Streamer]: Flushing Audio Stream Queue!")
         try:
             while True:
                 self.audioQueue.get_nowait()
         except queue.Empty:
             pass   
-
-    def pause(self):
-        safe_print("[Audio Streamer]: Pausing Audio Stream!")
-        self.pauseAudioStreamerEvent.clear()
-
-    def unpause(self):
-        safe_print("[Audio Streamer]: Starting Audio Stream!")
-        # Linux kernel pipe buffer, sox buffer and stdin buffer
-        # are still filling when this thread is paused.
-        # We disable the kernel buffer, reduced the sox buffer significantly
-        # and clear the stdin buffer here to avoid stale audio
-        self.flushStdinBuffer()
-        self.flushAudioStreamQueue()
-        self.pauseAudioStreamerEvent.set()
 
     def terminate(self):
         safe_print("[Audio Streamer]: Terminating Audio Stream!")
@@ -174,11 +135,6 @@ class wakeUpWordDetectorThread(threading.Thread):
         self.terminateWorkerEvent = threading.Event()   # Event signal to terminate thread
 
     def run(self):
-       
-        # # Delete the audio file if it exists
-        # if os.path.exists(self.audioName):
-        #     os.remove(self.audioName)
-        #     safe_print(f"[{self.name}]: Deleted existing {self.audioName} file.")
 
         self.unpause()
 
@@ -197,8 +153,8 @@ class wakeUpWordDetectorThread(threading.Thread):
             with self.workerThreadLock:
                 self.pauseWorkerEvent.wait()  # Wait until the thread is allowed to run    
                 # Pull chunk from message queue
-                audioChunk = self.audioStreamer.getAudioChunk()[0]
-                
+                audioChunk = getAllChunksRequired(self.audioStreamer, recordingTime = 2)                
+
             # Check if audio is not silent and save to file
             # Return false if silent.
             if saveValidChunk(self.audioName, audioChunk, silenceCheck=True) == False:
@@ -262,6 +218,7 @@ def saveValidChunk(audioFileName: str, audioChunk, silenceCheck: bool = True):
 
     return True
 
+
 def transcribeAudio(filename: str, duration: int = 5) -> str:
     safe_print(f"Transcribing audio from {filename}...")
     subprocess.run(["whisper", filename, "--model", WHISPER_MODEL, "--no-paragraphs", "--no-subs", "--no-lrc"], stderr=subprocess.DEVNULL)
@@ -273,7 +230,6 @@ def transcribeAudio(filename: str, duration: int = 5) -> str:
 
 
 def wakeUpWordDetector(wakeUpWords: list[str] = ["Lama", "lama"], audioName: str = "wakeUpWord.m4a") -> bool:
-
     # Call whisper to transcribe the audio
     transcriptFile = transcribeAudio(audioName, 2)
     if transcriptFile is None:
@@ -293,18 +249,15 @@ def wakeUpWordDetector(wakeUpWords: list[str] = ["Lama", "lama"], audioName: str
     safe_print("Wake-up word not detected.")
     return False
 
-
-def voiceCommand(audioStreamer: streamAudioWorkerThread, audioFileName: str = "audioRecording.m4a") -> str:
-    # Record audio for a short duration (e.g., 5 seconds)
-    recordingTime = 5  # seconds
+def getAllChunksRequired(audioStreamer: streamAudioWorkerThread, recordingTime = 2):
     audioRecording = bytearray()
-
+    
     audioChunk, chunkTimeSec = audioStreamer.getAudioChunk()
 
     # Determine number of chunks needed based on recording time required and 
     # recording time of each chunk
     numChunksNeeded = recordingTime // chunkTimeSec + (recordingTime % chunkTimeSec > 0)
-    safe_print(f"[Voice Command] Recording Duration: {recordingTime} sec, Number of Chunks: {numChunksNeeded}")
+    safe_print(f"Recording Duration: {recordingTime} sec, Number of Chunks Needed: {numChunksNeeded}")
 
     audioRecording.extend(audioChunk)
     numChunksNeeded-= 1
@@ -313,6 +266,14 @@ def voiceCommand(audioStreamer: streamAudioWorkerThread, audioFileName: str = "a
     while not numChunksNeeded == 0:
         audioRecording.extend(audioStreamer.getAudioChunk()[0])
         numChunksNeeded-= 1
+
+    return audioRecording
+
+
+def voiceCommand(audioStreamer: streamAudioWorkerThread, audioFileName: str = "audioRecording.m4a") -> str:
+    # Record audio for a short duration (e.g., 5 seconds)
+    
+    audioChunk = getAllChunksRequired(audioStreamer, recordingTime=5)
 
     # Save audio if not silent
     if saveValidChunk(audioFileName, audioChunk) == False:
@@ -425,12 +386,31 @@ def ExecOllama(recordingText: str):
     response = ollama.chat(model=LLM_MODEL, messages=messages, stream=False, 
                            options={"num_predict": 128, "num_ctx": 256, 
                                     "num_thread": 3})
-    safe_print(response.message.content)
-    playAudio(response.message.content)  
+    # safe_print(response.message.content)
+    return response.message.content
 
 
-def playAudio(msg: str):
+def playAudio(msg: str, audioStreamer: streamAudioWorkerThread):
+    safe_print(f"[Main Loop]: {msg}")
     subprocess.run(["termux-tts-speak", msg]) 
+
+    # Loop until the tts speak is complete by checking for silence
+    while True:
+        audioChunk = audioStreamer.getAudioChunk()[0]
+
+        audio_segment = AudioSegment.from_raw(
+                io.BytesIO(audioChunk),
+                sample_width=2,
+                frame_rate=AUDIO_SAMPLING_FREQ,
+                channels=1
+            )
+
+        safe_print(f"Average loudness: {audio_segment.dBFS:.2f} dBFS")
+        if(audio_segment.dBFS < SILENCE_THRESHOLD):
+            time.sleep(0.1)
+            return
+        else:
+            continue
 
 
 def main():
@@ -491,11 +471,9 @@ def main():
             safe_print(f"[Main]: Deleted existing {audioCommandFile} file.")
         
         # Say yes! to notify user that wake-up word was detected
-        # subprocess.run(["termux-tts-speak", "Yes!"])   
-        playAudio("Yes!")
+        playAudio("Yes!", audioStreamer = audioStreamerWorker)
 
         # Flush the message queue filled with the audio stream chunks
-        audioStreamerWorker.flushStdinBuffer()
         audioStreamerWorker.flushAudioStreamQueue()
 
         # If wakeup word found, flush audio stream,
@@ -504,10 +482,6 @@ def main():
 
         # If a valid recording was made and the file exists
         if recordingText != None:
-            
-            # Pause audioStreamer worker to prevent the queue from filling up while
-            # the audio command is being processed
-            audioStreamerWorker.pause()
 
             # Returns true if the voice command meets requirements to send instruction to 
             # a client via TCP
@@ -518,17 +492,15 @@ def main():
                 if not f_enableLLM == True:
                     # Send to LLM for processing if no valid command was found
                     safe_print("[Main]: Sending to LLM for processing...")
-                    ExecOllama(recordingText)
+                    playAudio(ExecOllama(recordingText), audioStreamer=audioStreamerWorker)  
                 else:
                     safe_print("[Main]: Invalid voice command!")
-
-            # Restart audio stream worker thread
-            audioStreamerWorker.unpause()
+                    playAudio("Invalid command. Retry?",audioStreamer=audioStreamerWorker)
 
         # Reset the event for the next detection
         wakeUpWordDetected.clear()  
 
-        audioStreamerWorker.flushStdinBuffer()
+        # Flush audio stream queue
         audioStreamerWorker.flushAudioStreamQueue()
 
         # Restart the worker threads
