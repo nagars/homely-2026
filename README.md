@@ -53,13 +53,14 @@ flowchart TD
 ## Repository structure
 
 ```text
-homely/
+homely-2026/
 ├── termux-whisper          # Whisper Sub-Module ported to Termux
 ├── esp32_client_example    # Example code for client device
-├── homely.py          # Voice assistant and command processing
-├── sendit.py          # Asynchronous TCP and IPC server
-├── clients.json       # Device addresses and command dictionaries
-├── run.sh             # Microphone streaming and application launcher
+├── homely/
+    ├── homely.py          # Voice assistant and command processing
+    ├── sendit.py          # Asynchronous TCP and IPC server
+    ├── clients.json       # Device addresses and command dictionaries
+    ├── run.sh             # Microphone streaming and application launcher
 ├── requirements.txt   # Python dependencies
 └── README.md          # Project documentation
 ```
