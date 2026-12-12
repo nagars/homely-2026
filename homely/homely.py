@@ -17,7 +17,7 @@ from collections import deque
 
 # Homely TCP Client Sub-System
 clientsList = []  # List to hold all possible clients information
-IPC_PATH = '/data/data/com.termux/files/home/homely/homelyIpc.sock'  # Path for the IPC socket
+IPC_PATH = '/data/data/com.termux/files/home/homely-2026/homely/homelyIpc.sock'  # Path for the IPC socket
 
 NUM_WORKER_THREADS = 3
 # Say Lama to wake up the system
@@ -425,6 +425,9 @@ def main():
     process0 = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
 
     if not f_enableLLM == True:
+        # Terminate any existing Ollama server
+        subprocess.run(["pkill", "-TERM", "-f", "^ollama serve$"])
+        time.sleep(1)
         # Start Ollama server for LLM
         process1 = subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

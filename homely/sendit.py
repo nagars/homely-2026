@@ -17,7 +17,7 @@ activeClients = {}  # Map of IP -> active client writer
 tcpServer = None  # Global variable to hold the server instance
 ipcServer = None  # Global variable to hold the IPC server instance
 
-IPC_PATH = '/data/data/com.termux/files/home/homely/homelyIpc.sock'  # Path for the IPC socket
+IPC_PATH = '/data/data/com.termux/files/home/homely-2026/homely/homelyIpc.sock'  # Path for the IPC socket
 
 @dataclass
 class Client:

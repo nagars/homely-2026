@@ -123,7 +123,7 @@ Select the following options:
 Return to the Homely directory when finished:
 
 ```bash
-cd ~/homely
+cd ~/homely-2026
 ```
 
 The selected Whisper model must match `WHISPER_MODEL` in `homely.py`. The default is `base`.
@@ -145,7 +145,7 @@ python -m pip install -r requirements.txt
 Start Ollama in a Termux session:
 
 ```bash
-ollama serve
+ollama serve > /dev/null 2>&1 &
 ```
 
 From a second session, download the default model:
@@ -167,7 +167,7 @@ Static IP addresses or DHCP reservations are recommended for both the phone and 
 ### 7. Start Homely
 
 ```bash
-cd ~/homely
+cd ~/homely-2026/homely
 ./run.sh
 ```
 
