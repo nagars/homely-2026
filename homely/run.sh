@@ -1,8 +1,16 @@
 #!/bin/bash
 
+# Stop any existing PulseAudio instance
+pulseaudio -k 2>/dev/null || true
+sleep 1
+
 # Start the pulse audio server and load the android hardware driver
 pulseaudio --start --exit-idle-time=-1 
 pactl load-module module-sles-source
+
+# Explicitly select the microphone
+pactl set-default-source OpenSL_ES_source
+pactl set-source-mute OpenSL_ES_source 0
 
 # Start homely
 # stdbuf -o0: Disabled linux kernel buffer

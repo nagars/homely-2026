@@ -1,7 +1,21 @@
 [
     {
-    "clientIP" : "192.168.0.100",
-    "clientName" : "Curtain 1",
+    "clientIP" : "192.168.0.120",
+    "clientName" : "Reading Light",
+    "dictionaryList" : [
+            {
+            "keys" : ["on", "reading"],           
+            "command" : "0x0A"
+            },
+            {
+            "keys" : ["off", "reading"],
+            "command" : "0x0B"
+            }
+        ]
+    },
+    {
+    "clientIP" : "192.168.0.121",
+    "clientName" : "Curtain",
     "dictionaryList" : [
             {
             "keys" : ["draw", "curtain"],           
@@ -18,26 +32,8 @@
         ]
     },
     {
-    "clientIP" : "192.168.0.101",
-    "clientName" : "Curtain 2",
-    "dictionaryList" : [
-            {
-            "keys" : ["draw", "curtain"],
-            "command" : "0x0A"
-            },
-            {
-            "keys" : ["open", "curtain"],
-            "command" : "0x0A"
-            },
-            {
-            "keys" : ["close", "curtain"],
-            "command" : "0x0B"
-            }
-        ]
-    },
-     {
-    "clientIP" : "192.168.0.102",
-    "clientName" : "Light 1",
+    "clientIP" : "192.168.0.122",
+    "clientName" : "Light",
     "dictionaryList" : [
             {
             "keys" : ["on", "lamp"],

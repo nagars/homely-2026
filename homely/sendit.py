@@ -6,7 +6,10 @@ from csv import writer
 import os
 import asyncio
 import json
+import struct
 import socket
+import fcntl
+
 from dataclasses import dataclass
 
 clientsList = []  # List to hold all possible clients information
@@ -26,21 +29,20 @@ class Client:
 # 2. Port (Have a default value)
 # 3. json file with client list and instructions
 
-def getLocalIp():
-    # Get the local IP address of the machine
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+def getLocalIp(interface: str = "wlan0") -> str | None:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        # Does not actually establish a connection; works offline
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
+        ifreq = struct.pack("256s", interface[:15].encode("utf-8"))
+        res = fcntl.ioctl(sock.fileno(), 0x8915, ifreq)  # SIOCGIFADDR
+        ip = socket.inet_ntoa(res[20:24])
         print(f"Local IP address determined: {ip}")
-    except Exception:
+    except OSError:
         print("Could not determine local IP address. Defaulting to 0.0.0.0")
         ip = "0.0.0.0"
     finally:
-        s.close()
+        sock.close()
     return ip
-
+    
 async def clientHandler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
     
     # Extract IP and Port from the connected socket
@@ -128,13 +130,13 @@ async def ipcHandler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter)
             data = await reader.readline() 
             
             if not data:
-                print("Client disconnected cleanly.")
-                break  # Only exits loop if client closes the connection
+                print("Producer process disconnected cleanly.")
+                break  # Only exits loop if process closes the connection
             
             await funnelDataToClient(data)
             
     except asyncio.IncompleteReadError:
-        print("Client disconnected unexpectedly.")
+        print("Producer process disconnected unexpectedly.")
     except Exception as e:
         print(f"Error handling IPC: {e}")
     finally:

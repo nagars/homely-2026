@@ -424,8 +424,9 @@ def main():
     # Start the TCP server and network communication in a separate process
     process0 = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
 
-    # Start Ollama server for LLM
-    process1 = subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not f_enableLLM == True:
+        # Start Ollama server for LLM
+        process1 = subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     # Audio Streamer thread from STDIN
     global audioStreamerWorker
@@ -454,9 +455,10 @@ def main():
            safe_print("[Main]: sendit.py has stopped. Restarting...")
            process0 = subprocess.Popen([sys.executable, "sendit.py", str(json_file)])
 
-        if process1.poll() is not None:
-           safe_print("[Main]: Ollama LLM server has stopped. Restarting...")
-           process1 = subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not f_enableLLM == True:
+            if process1.poll() is not None:
+               safe_print("[Main]: Ollama LLM server has stopped. Restarting...")
+               process1 = subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         # Wait until the wake-up word is detected
         wakeUpWordDetected.wait()  
