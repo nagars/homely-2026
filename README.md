@@ -80,7 +80,7 @@ An internet connection is needed for initial package and model downloads. Device
 
 ### 1. Install Termux packages
 
-Open Termux and run:
+On your phone, open Termux and run:
 
 ```bash
 pkg update && pkg upgrade -y
