@@ -92,8 +92,9 @@ pkg install git python ffmpeg ollama pulseaudio sox termux-api coreutils procps
 ```bash
 cd ~
 git clone https://github.com/nagars/homely.git
-cd homely
+cd homely-2026
 git submodule update --init --recursive
+cd homely
 chmod +x run.sh
 ```
 
@@ -102,6 +103,7 @@ chmod +x run.sh
 From the repository root, following the original project's submodule setup:
 
 ```bash
+cd ~/homely-2026
 cd termux-whisper
 chmod +x core/*.sh
 ./core/setup.sh
