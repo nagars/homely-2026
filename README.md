@@ -92,7 +92,7 @@ pkg install git python ffmpeg ollama pulseaudio sox termux-api coreutils procps
 
 ```bash
 cd ~
-git clone https://github.com/nagars/homely.git
+git clone https://github.com/nagars/homely-2026.git
 cd homely-2026
 git submodule update --init --recursive
 cd homely

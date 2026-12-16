@@ -75,6 +75,10 @@ async def clientHandler(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
             # Code pauses here and waits indefinitely for data from IPC handler
             cmd = await reader.readline()
 
+            if not cmd:
+                print("Client process disconnected cleanly.")
+                break  # Only exits loop if client device closes the connection
+
             # Send cmd to client
             writer.write(cmd)
             await writer.drain()
