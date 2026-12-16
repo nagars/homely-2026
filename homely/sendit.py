@@ -88,10 +88,10 @@ async def clientHandler(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
     except Exception as e:
         print(f"Error handling client {client_id}: {e}")
     finally:
+        if activeClients.get(ip) is writer:
+            activeClients.pop(ip, None)      
         writer.close()
         await writer.wait_closed()
-        if ip in activeClients:
-            activeClients.pop(ip, None)
         print(f"Connection with {client_id} closed and cleaned up.")
 
 async def funnelDataToClient(data):
@@ -119,10 +119,12 @@ async def funnelDataToClient(data):
         print(f"➡️ Forwarded IPC command to {ip}: {command}")
     except ConnectionResetError:
         print(f"[!] Client {ip} disconnected while receiving command.")
-        activeClients.pop(ip, None)
+        if activeClients.get(ip) is targetWriter:
+            activeClients.pop(ip, None)      
     except Exception as e:
         print(f"[!] Failed to forward to {ip}: {e}")
-        activeClients.pop(ip, None)
+        if activeClients.get(ip) is targetWriter:
+            activeClients.pop(ip, None)      
 
 async def ipcHandler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
     # Handle IPC connections
